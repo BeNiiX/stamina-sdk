@@ -13,7 +13,7 @@
 import { AppState, collectDeviceInfo } from './native';
 import { storageGet, storageSet } from './storage';
 
-const DEFAULT_ENDPOINT = 'https://stamina-tracker.workers.dev'; // remplacé par api.stamina.app
+const DEFAULT_ENDPOINT = 'https://stamina-tracker.stamina.workers.dev'; // futur : api.stamina.app
 const KEY_DEVICE_ID = '@stamina/device_user_id';
 const KEY_INSTALL_SENT = '@stamina/install_registered';
 const KEY_QUEUE = '@stamina/event_queue';
