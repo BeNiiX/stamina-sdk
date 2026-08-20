@@ -27,3 +27,15 @@ export async function storageSet(key: string, value: string): Promise<void> {
   }
   memory.set(key, value);
 }
+
+export async function storageRemove(key: string): Promise<void> {
+  if (AsyncStorage) {
+    try {
+      await AsyncStorage.removeItem(key);
+      return;
+    } catch {
+      /* fall through */
+    }
+  }
+  memory.delete(key);
+}
