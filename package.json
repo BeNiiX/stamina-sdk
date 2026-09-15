@@ -1,6 +1,6 @@
 {
   "name": "stamina-react-native",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "description": "STAMINA attribution SDK for React Native / Expo apps",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -12,7 +12,8 @@
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc --noEmit",
-    "prepublishOnly": "npm run build"
+    "prepublishOnly": "npm run build",
+    "prepare": "npm run build"
   },
   "keywords": [
     "attribution",

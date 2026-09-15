@@ -8,8 +8,9 @@ gap analysis vs AppSprint : `docs/06-SDK-GAP-ANALYSIS.md`.
 
 ```bash
 npm install stamina-react-native
-# fortement recommandé (persistance + fingerprint enrichi → meilleur matching) :
-npx expo install @react-native-async-storage/async-storage expo-device expo-localization
+# OBLIGATOIRE : async-storage (sans lui, l'identifiant n'est pas persisté → un « install » par lancement)
+# recommandé : expo-device (modèle), expo-localization (langue/fuseau), expo-application (IDFV)
+npx expo install @react-native-async-storage/async-storage expo-device expo-localization expo-application
 # optionnels mais conseillés :
 npx expo install expo-tracking-transparency        # prompt ATT iOS
 npm install react-native-device-info               # WebView UA (signal de matching critique)
@@ -50,6 +51,12 @@ await Stamina.sendEvent('login');
 await Stamina.sendEvent('purchase', null, { revenue: 9.99, currency: 'USD' });
 await Stamina.sendEvent('custom', 'level_complete', { level: 5, score: 1200 });
 
+// Onboarding : funnel typé. Nom d'étape STABLE en snake_case (jamais de valeur dynamique).
+// L'ordre des étapes se déclare dans le dashboard (Réglages → Funnel d'onboarding) ;
+// `step` n'est qu'un indice de secours. Réservés : 'completed' (fin), 'skipped' (abandon).
+await Stamina.trackOnboardingStep('choose_goal', { step: 2 });
+await Stamina.trackOnboardingStep('completed');
+
 // Connectivité
 const r = await Stamina.sendTestEvent();
 
@@ -85,7 +92,7 @@ if (granted) await Stamina.refreshAttribution();
 |---|---|---|
 | `apiKey` | — | Clé plateforme (`stam_ios_live_…` / `stam_android_live_…`) |
 | `endpoint` | worker de prod | Override de l'API d'ingestion |
-| `autoTrackSessions` | `true` | `session_start` sur configure + foreground, **débouncé 30 min** |
+| `autoTrackSessions` | `true` | `session_start` (`session_id`, `session_number`) sur configure + retour au 1er plan après **≥ 30 min** d'arrière-plan ; `session_end` (`duration_s`) au passage en arrière-plan |
 | `advertisingId` | — | IDFA/GAID (les valeurs tout-à-zéro sont ignorées) |
 | `installReferrer` / `adservicesToken` / `webviewUserAgent` | auto si module présent | Signaux déterministes |
 | `customerUserId` | — | Id interne (retry auto en cas d'échec) |
@@ -93,7 +100,8 @@ if (granted) await Stamina.refreshAttribution();
 
 ## Comportements de fiabilité (leçons AppSprint)
 
-- **Sessions débouncées 30 min** → rétention D1/D7/D30 fiable.
+- **Sessions numérotées, timeout 30 min** (mesuré depuis la dernière mise en arrière-plan, pas depuis le début de session) → rétention D1/D7/D30 fiable, « achat à la Nᵉ session », durée moyenne de session.
+  `session_end` est ré-émis à chaque arrière-plan avec la durée cumulée : prendre `max(duration_s)` par `session_id`. Pas de `session_end` si l'app est tuée (la durée reste inconnue, la session compte quand même).
 - **Install** : une seule fois, retry backoff 30s → 2min → 10min, puis au prochain launch.
 - **Queue offline** persistée (500 max), flush par batch de 100 + **timer 20 s** + backoff
   exponentiel (30 s → 5 min) sur échec réseau.
@@ -102,6 +110,14 @@ if (granted) await Stamina.refreshAttribution();
   `params`/`customerUserId` (persistés localement pour le retry).
 - **WebView UA** collecté si `react-native-device-info` est présent — c'est le signal qui
   matche l'user-agent du clic web (leçon clé du changelog AppSprint).
+
+## Modules optionnels — règle Metro (leçon du 2026-09-11)
+
+Chaque module optionnel est chargé par un `require('nom-littéral')` dans son propre
+`try/catch` (`src/native.ts`). C'est la **seule** forme que Metro accepte comme dépendance
+optionnelle : un `require(variable)` ou un require passé via une fonction fait échouer le bundle
+(ou renvoie null pour tout, `react-native` compris). Ne jamais « factoriser » ces requires.
+`Stamina.getDeviceInfo().modules` indique ce qui a été résolu.
 
 ## Dev
 

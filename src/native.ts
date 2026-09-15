@@ -15,34 +15,119 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 declare const require: any;
 
-function tryRequire(name: string): any | null {
-  try {
-    return require(name);
-  } catch {
-    return null;
-  }
+/**
+ * ⚠️ Metro (React Native) n'accepte QUE des require() à chaîne littérale : un
+ * `require(variable)` dans un paquet de node_modules est transformé en throw à
+ * l'exécution (dynamicDepsInPackages = "throwAtRuntime"). Bug constaté le
+ * 2026-09-11 sur la première vraie install : TOUS les modules (react-native
+ * compris) étaient null → aucun signal d'appareil envoyé.
+ *
+ * Chaque module optionnel est donc requis avec une chaîne littérale dans un
+ * try/catch : Expo (@expo/metro-config) active `allowOptionalDependencies`,
+ * ce qui permet au bundle de passer même si le module n'est pas installé.
+ */
+/*
+ * Chaque require est ÉCRIT LITTÉRALEMENT dans son propre bloc try/catch : c'est
+ * la seule forme que Metro reconnaît comme « dépendance optionnelle »
+ * (allowOptionalDependencies, activé par @expo/metro-config). Un require passé
+ * via une fonction ou une variable fait échouer le bundle si le module manque.
+ */
+let AsyncStorageModule: any = null;
+try {
+  AsyncStorageModule = require('@react-native-async-storage/async-storage');
+} catch {
+  AsyncStorageModule = null;
 }
-
 export const AsyncStorage: {
   getItem(k: string): Promise<string | null>;
   setItem(k: string, v: string): Promise<void>;
   removeItem(k: string): Promise<void>;
-} | null = (() => {
-  const m = tryRequire('@react-native-async-storage/async-storage');
-  return m?.default ?? m ?? null;
-})();
+} | null = AsyncStorageModule?.default ?? AsyncStorageModule ?? null;
 
-const RN: any = tryRequire('react-native');
+let RN: any = null;
+try {
+  RN = require('react-native');
+} catch {
+  RN = null;
+}
 export const Platform: { OS: string; Version?: string | number } = RN?.Platform ?? { OS: 'unknown' };
 export const AppState: any = RN?.AppState ?? null;
 export const Dimensions: any = RN?.Dimensions ?? null;
 export const Appearance: any = RN?.Appearance ?? null;
 
-const ExpoDevice: any = tryRequire('expo-device');
-const ExpoLocalization: any = tryRequire('expo-localization');
-const DeviceInfoModule: any = tryRequire('react-native-device-info');
-const PlayInstallReferrer: any = tryRequire('react-native-play-install-referrer');
-const TrackingTransparency: any = tryRequire('expo-tracking-transparency');
+let ExpoDevice: any = null;
+try {
+  ExpoDevice = require('expo-device');
+} catch {
+  ExpoDevice = null;
+}
+
+let ExpoLocalization: any = null;
+try {
+  ExpoLocalization = require('expo-localization');
+} catch {
+  ExpoLocalization = null;
+}
+
+let DeviceInfoRaw: any = null;
+try {
+  DeviceInfoRaw = require('react-native-device-info');
+} catch {
+  DeviceInfoRaw = null;
+}
+const DeviceInfoModule: any = DeviceInfoRaw?.default ?? DeviceInfoRaw;
+
+let PlayInstallReferrerRaw: any = null;
+try {
+  PlayInstallReferrerRaw = require('react-native-play-install-referrer');
+} catch {
+  PlayInstallReferrerRaw = null;
+}
+const PlayInstallReferrer: any =
+  PlayInstallReferrerRaw?.PlayInstallReferrer ?? PlayInstallReferrerRaw?.default ?? PlayInstallReferrerRaw;
+
+let TrackingTransparency: any = null;
+try {
+  TrackingTransparency = require('expo-tracking-transparency');
+} catch {
+  TrackingTransparency = null;
+}
+
+let ExpoApplication: any = null;
+try {
+  ExpoApplication = require('expo-application');
+} catch {
+  ExpoApplication = null;
+}
+
+/** Diagnostic : quels modules optionnels ont été résolus (visible via getDeviceInfo()). */
+export const resolvedModules = {
+  reactNative: !!RN,
+  asyncStorage: !!AsyncStorage,
+  expoDevice: !!ExpoDevice,
+  expoLocalization: !!ExpoLocalization,
+  deviceInfo: !!DeviceInfoModule,
+  playInstallReferrer: !!PlayInstallReferrer,
+  trackingTransparency: !!TrackingTransparency,
+  expoApplication: !!ExpoApplication,
+};
+
+/** IDFV (iOS) / Android ID — identifiant stable par éditeur, utile au dédoublonnage. */
+export async function getVendorId(): Promise<string | null> {
+  try {
+    if (Platform.OS === 'ios' && ExpoApplication?.getIosIdForVendorAsync) {
+      const v = await ExpoApplication.getIosIdForVendorAsync();
+      return typeof v === 'string' && v ? v : null;
+    }
+    if (Platform.OS === 'android' && ExpoApplication?.getAndroidId) {
+      const v = ExpoApplication.getAndroidId();
+      return typeof v === 'string' && v ? v : null;
+    }
+  } catch {
+    /* jamais bloquant */
+  }
+  return null;
+}
 
 export type CollectedDeviceInfo = {
   os_version: string | null;
@@ -55,6 +140,8 @@ export type CollectedDeviceInfo = {
   locale: string | null;
   timezone: string | null;
   webview_user_agent: string | null;
+  /** modules optionnels détectés — pour diagnostiquer un signal manquant */
+  modules?: typeof resolvedModules;
 };
 
 /** WebView UA — leçon AppSprint : c'est LE signal qui matche l'UA du clic web. */
@@ -116,5 +203,6 @@ export async function collectDeviceInfo(): Promise<CollectedDeviceInfo> {
       (typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone : null) ??
       null,
     webview_user_agent: await getWebViewUserAgent(),
+    modules: resolvedModules,
   };
 }

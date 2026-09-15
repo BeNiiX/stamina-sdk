@@ -9,7 +9,8 @@
  *   await Purchases.logIn(await Stamina.getDeviceUserId());
  *
  * Durcissements (leçons du changelog AppSprint) :
- *   - sessions débouncées 30 min (configure + foreground)
+ *   - sessions : session_start (numérotée) au 1er plan après ≥ 30 min d'inactivité,
+ *     session_end (durée) au passage en arrière-plan — base de la rétention
  *   - install registration avec retry/backoff, flush périodique de la queue
  *   - kill-switch sur clé rejetée (401/403) jusqu'à clearData()
  *   - drop des GAID/IDFA tout-à-zéro, WebView UA collecté comme signal critique
@@ -18,8 +19,10 @@ import {
   AppState,
   collectDeviceInfo,
   getInstallReferrer,
+  getVendorId,
   Platform,
   requestTrackingPermission,
+  resolvedModules,
   type CollectedDeviceInfo,
 } from './native';
 import { storageGet, storageRemove, storageSet } from './storage';
@@ -30,13 +33,16 @@ const K = {
   deviceId: '@stamina/device_user_id',
   installSent: '@stamina/install_registered',
   queue: '@stamina/event_queue',
-  lastSession: '@stamina/last_session_ts',
+  lastActivity: '@stamina/last_activity_ts',
+  sessionId: '@stamina/session_id',
+  sessionCount: '@stamina/session_count',
+  sessionStartedAt: '@stamina/session_started_at',
   disabled: '@stamina/disabled',
   attribution: '@stamina/attribution',
   pendingCustomerId: '@stamina/pending_customer_id',
 } as const;
 
-const SESSION_DEBOUNCE_MS = 30 * 60 * 1000; // 30 min, comme AppSprint
+const SESSION_TIMEOUT_MS = 30 * 60 * 1000; // 30 min d'arrière-plan = nouvelle session (Mixpanel/Amplitude/AppSprint)
 const FLUSH_INTERVAL_MS = 20 * 1000;
 const INSTALL_RETRY_DELAYS_MS = [30_000, 120_000, 600_000]; // 30s, 2min, 10min
 const MAX_QUEUE = 500;
@@ -62,7 +68,14 @@ export type StaminaConfig = {
   webviewUserAgent?: string;
   /** Ton id utilisateur interne (opaque/hashé, jamais de PII brute). */
   customerUserId?: string;
-  /** Fire session_start sur configure + foreground, débouncé 30 min. Défaut true. */
+  /**
+   * Sessions automatiques (défaut true) :
+   *  - `session_start` sur configure + retour au 1er plan après ≥ 30 min d'arrière-plan,
+   *    params `{ session_id, session_number }` (session_number = 1 à la 1re ouverture).
+   *  - `session_end` au passage en arrière-plan, params `{ session_id, session_number, duration_s }`.
+   *    Si l'app revient avant 30 min, la même session continue et un nouveau session_end
+   *    (durée cumulée) est émis : prendre le max(duration_s) par session_id.
+   */
   autoTrackSessions?: boolean;
   /** Consent Google Ads (DMA). Transmis avec l'install. */
   googleAdsConsent?: GoogleAdsConsent;
@@ -86,7 +99,7 @@ export type AttributionResult = {
 
 /** Taxonomy standard (alignée AppSprint) — tout le reste part en custom. */
 const STANDARD_EVENTS = new Set([
-  'session_start', 'login', 'sign_up', 'register', 'purchase', 'subscribe',
+  'session_start', 'session_end', 'onboarding', 'login', 'sign_up', 'register', 'purchase', 'subscribe',
   'start_trial', 'add_payment_info', 'add_to_cart', 'add_to_wishlist',
   'initiate_checkout', 'view_content', 'view_item', 'search', 'share',
   'tutorial_complete', 'achieve_level', 'level_start', 'level_complete',
@@ -113,6 +126,16 @@ function uuid(): string {
 
 function normalizeEventName(raw: string): string {
   return raw.toLowerCase().trim().replace(/-/g, '_');
+}
+
+/** Même règle que la base (normalize_step_name) : minuscules, espaces/tirets → _, [a-z0-9_], 40 car. */
+function normalizeStepName(raw: string): string {
+  return raw
+    .toLowerCase()
+    .trim()
+    .replace(/[\s-]+/g, '_')
+    .replace(/[^a-z0-9_]/g, '')
+    .slice(0, 40);
 }
 
 function coerceRevenue(params?: EventParams): number | undefined {
@@ -144,10 +167,21 @@ class StaminaSDK {
   /** À appeler le plus tôt possible. Non bloquant : l'install part en arrière-plan. */
   async configure(config: StaminaConfig): Promise<void> {
     if (!config?.apiKey || !config.apiKey.trim()) {
-      throw new Error('Stamina.configure requires a non-empty apiKey.');
+      // Pas de clé pour cette plateforme (ex. Android pas encore créé) : on ne
+      // plante JAMAIS l'app hôte, on se désactive silencieusement.
+      console.warn('[STAMINA] configure: apiKey manquante pour cette plateforme — SDK inactif.');
+      return;
     }
     this.apiKey = config.apiKey.trim();
     this.lastConfig = config;
+    if (!resolvedModules.asyncStorage) {
+      // Sans persistance, l'identifiant change à chaque lancement → un « install » par
+      // ouverture d'app. C'est un défaut d'intégration, pas un comportement normal.
+      console.warn(
+        '[STAMINA] @react-native-async-storage/async-storage introuvable : identifiant non persisté, ' +
+          'chaque lancement sera compté comme un nouvel install. Installe-le : npx expo install @react-native-async-storage/async-storage',
+      );
+    }
     if (config.endpoint) this.endpoint = config.endpoint.replace(/\/$/, '');
     this.disabled = (await storageGet(K.disabled)) === '1';
 
@@ -164,10 +198,11 @@ class StaminaSDK {
     if (config.autoTrackSessions !== false) {
       if (AppState?.addEventListener) {
         this.appStateSub = AppState.addEventListener('change', (state: string) => {
-          if (state === 'active') void this.trackSessionDebounced();
+          if (state === 'active') void this.onForeground();
+          else if (state === 'background') void this.onBackground();
         });
       }
-      void this.trackSessionDebounced();
+      void this.onForeground();
     }
 
     // identité client en attente (échec précédent) → retry
@@ -205,7 +240,7 @@ class StaminaSDK {
 
     const ev: QueuedEvent = {
       name: isStandard ? normalized : 'custom',
-      subtype: subtype ?? (isStandard ? null : normalized),
+      subtype: normalized === 'onboarding' && subtype ? normalizeStepName(subtype) : (subtype ?? (isStandard ? null : normalized)),
       ts: new Date().toISOString(),
       ...(revenue !== undefined ? { revenue } : {}),
       ...(typeof currency === 'string' ? { currency: currency.toUpperCase() } : {}),
@@ -214,6 +249,35 @@ class StaminaSDK {
     await this.enqueue(ev);
     void this.flushQueue();
     this.ensureFlushTimer();
+  }
+
+  /**
+   * Étape d'onboarding (funnel typé). Le nom de l'étape est normalisé en snake_case et doit
+   * rester STABLE dans le temps ('choose_goal', 'allow_notifications'…) : c'est la clé du funnel.
+   * L'ordre des étapes se déclare dans le dashboard (Réglages → Funnel d'onboarding) ;
+   * `step` (index numérique, 1 = première) n'est qu'un indice de secours tant que rien n'est déclaré.
+   * Étapes réservées : 'completed' (fin) et 'skipped' (abandon volontaire).
+   *
+   *   await Stamina.trackOnboardingStep('choose_goal', { step: 2 });
+   *   await Stamina.trackOnboardingStep('completed');
+   */
+  async trackOnboardingStep(stepName: string, params?: EventParams & { step?: number }): Promise<void> {
+    if (typeof stepName !== 'string' || !stepName.trim()) {
+      console.warn('[STAMINA] trackOnboardingStep: nom d\'étape vide — ignoré.');
+      return;
+    }
+    const name = normalizeStepName(stepName);
+    if (!name) {
+      console.warn(`[STAMINA] trackOnboardingStep: "${stepName}" ne contient aucun caractère valide — ignoré.`);
+      return;
+    }
+    if (name !== stepName) {
+      console.warn(`[STAMINA] trackOnboardingStep: "${stepName}" normalisé en "${name}" — utilise directement le snake_case.`);
+    }
+    const { step, ...rest } = params ?? {};
+    const extra: EventParams = { ...rest };
+    if (typeof step === 'number' && Number.isFinite(step)) extra.step = Math.round(step);
+    await this.sendEvent('onboarding', name, extra);
   }
 
   /** Vérification de connectivité (fonctionne même SDK désactivé, pour diagnostiquer). */
@@ -319,11 +383,42 @@ class StaminaSDK {
 
   // ── interne ────────────────────────────────────────────────────────────────
 
-  private async trackSessionDebounced(): Promise<void> {
-    const last = Number((await storageGet(K.lastSession)) ?? 0);
-    if (Date.now() - last < SESSION_DEBOUNCE_MS) return;
-    await storageSet(K.lastSession, String(Date.now()));
-    await this.sendEvent('session_start');
+  /**
+   * Retour au 1er plan (ou configure) : nouvelle session si aucune session ouverte
+   * ou si la dernière activité remonte à ≥ 30 min. Sinon la session en cours continue.
+   */
+  private async onForeground(): Promise<void> {
+    if (this.disabled) return;
+    const now = Date.now();
+    const lastActivity = Number((await storageGet(K.lastActivity)) ?? 0);
+    const currentId = await storageGet(K.sessionId);
+    if (currentId && now - lastActivity < SESSION_TIMEOUT_MS) {
+      await storageSet(K.lastActivity, String(now));
+      return;
+    }
+    const sessionNumber = Number((await storageGet(K.sessionCount)) ?? 0) + 1;
+    const sessionId = uuid();
+    await storageSet(K.sessionCount, String(sessionNumber));
+    await storageSet(K.sessionId, sessionId);
+    await storageSet(K.sessionStartedAt, String(now));
+    await storageSet(K.lastActivity, String(now));
+    await this.sendEvent('session_start', null, { session_id: sessionId, session_number: sessionNumber });
+  }
+
+  /** Passage en arrière-plan : session_end avec la durée écoulée depuis le début de session. */
+  private async onBackground(): Promise<void> {
+    if (this.disabled) return;
+    const sessionId = await storageGet(K.sessionId);
+    if (!sessionId) return;
+    const now = Date.now();
+    const startedAt = Number((await storageGet(K.sessionStartedAt)) ?? now);
+    const sessionNumber = Number((await storageGet(K.sessionCount)) ?? 0);
+    await storageSet(K.lastActivity, String(now));
+    await this.sendEvent('session_end', null, {
+      session_id: sessionId,
+      session_number: sessionNumber,
+      duration_s: Math.max(0, Math.round((now - startedAt) / 1000)),
+    });
   }
 
   private async registerInstallWithRetry(config: StaminaConfig, attempt: number): Promise<void> {
@@ -342,6 +437,7 @@ class StaminaSDK {
         ...info,
         webview_user_agent: config.webviewUserAgent ?? info.webview_user_agent,
         install_referrer: referrer,
+        idfv: Platform.OS === 'ios' ? await getVendorId() : null,
         adservices_token: config.adservicesToken ?? null,
         idfa: Platform.OS === 'ios' ? adId : null,
         gaid: Platform.OS === 'android' ? adId : null,
