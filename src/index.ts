@@ -5,8 +5,13 @@
  *   await Stamina.configure({ apiKey: Platform.select({ ios: 'stam_ios_live_…', android: 'stam_android_live_…' })! });
  *   await Stamina.sendEvent('purchase', null, { revenue: 9.99, currency: 'USD' });
  *
- * ⚠️ Identité partagée RevenueCat (sinon pas de ROAS) :
- *   await Purchases.logIn(await Stamina.getDeviceUserId());
+ * ⚠️ Identité partagée RevenueCat (sinon pas de ROAS) — après Purchases.configure(),
+ *    et à refaire après chaque Purchases.logIn / logOut de l'app :
+ *   await Stamina.linkRevenueCat(Purchases);
+ *   Couvre tous les cas : RC anonyme (logIn avec l'id STAMINA → alias), UUID maison déjà
+ *   passé à RC (retenu comme customer_user_id), id de compte (idem). Dans tous les cas
+ *   l'attribut abonné `stamina_device_user_id` est posé : le serveur lie le revenu via
+ *   app_user_id, original_app_user_id, aliases[] ou cet attribut.
  *
  * Durcissements (leçons du changelog AppSprint) :
  *   - sessions : session_start (numérotée) au 1er plan après ≥ 30 min d'inactivité,
@@ -27,7 +32,18 @@ import {
 } from './native';
 import { storageGet, storageRemove, storageSet } from './storage';
 
-const DEFAULT_ENDPOINT = 'https://stamina-tracker.stamina.workers.dev'; // futur : api.stamina.app
+/**
+ * Adresses de l'API d'ingestion, essayées dans l'ordre. Une adresse injoignable (erreur
+ * réseau : DNS, TLS, timeout) est écartée pour la durée du process ; les erreurs HTTP ne
+ * déclenchent pas de bascule. L'adresse workers.dev reste active pour toujours : les
+ * builds déjà installés ne cassent jamais quand on change de domaine. Pour changer de
+ * domaine, mettre la nouvelle adresse en 1re position ici et publier le SDK ; les apps la
+ * prennent à leur prochain build, sans modification de code.
+ */
+const ENDPOINTS = [
+  'https://stamina-tracker.stamina.workers.dev', // adresse historique (repli permanent)
+  'https://api.getstamina.io', // domaine custom — passer en 1re position quand la zone est active
+];
 
 const K = {
   deviceId: '@stamina/device_user_id',
@@ -48,6 +64,30 @@ const INSTALL_RETRY_DELAYS_MS = [30_000, 120_000, 600_000]; // 30s, 2min, 10min
 const MAX_QUEUE = 500;
 const BATCH_SIZE = 100;
 const ZERO_ID_RE = /^[0-]+$/;
+
+/** Sous-ensemble de l'API `react-native-purchases` utilisé par linkRevenueCat(). */
+export type PurchasesLike = {
+  isAnonymous(): Promise<boolean>;
+  getAppUserID(): Promise<string>;
+  logIn(appUserID: string): Promise<unknown>;
+  setAttributes(attributes: Record<string, string | null>): Promise<void>;
+};
+
+export type LinkRevenueCatResult = {
+  /** Id STAMINA de l'appareil. */
+  deviceUserId: string;
+  /** Id sous lequel RevenueCat connaît l'abonné après l'appel (null si RC n'a pas répondu). */
+  appUserId: string | null;
+  /**
+   *  - 'login'     : RC était anonyme → Purchases.logIn(deviceUserId), RC crée un alias
+   *  - 'same'      : RC utilisait déjà l'id STAMINA (ex. configure({ deviceUserId }))
+   *  - 'customer'  : RC a une identité propre à l'app → retenue comme customer_user_id
+   *  - 'attribute' : identité RC inconnue → seul l'attribut abonné est posé
+   */
+  method: 'login' | 'same' | 'customer' | 'attribute';
+  /** Attribut abonné `stamina_device_user_id` posé côté RC. */
+  attributeSet: boolean;
+};
 
 export type GoogleAdsConsentStatus = 'granted' | 'denied' | 'unspecified';
 export type GoogleAdsConsent = { adUserData: GoogleAdsConsentStatus };
@@ -151,7 +191,8 @@ function coerceRevenue(params?: EventParams): number | undefined {
 
 class StaminaSDK {
   private apiKey: string | null = null;
-  private endpoint = DEFAULT_ENDPOINT;
+  private endpoints: string[] = [...ENDPOINTS];
+  private endpointIndex = 0;
   private deviceUserId: string | null = null;
   private configured = false;
   private disabled = false;
@@ -182,7 +223,10 @@ class StaminaSDK {
           'chaque lancement sera compté comme un nouvel install. Installe-le : npx expo install @react-native-async-storage/async-storage',
       );
     }
-    if (config.endpoint) this.endpoint = config.endpoint.replace(/\/$/, '');
+    if (config.endpoint) {
+      this.endpoints = [config.endpoint.replace(/\/$/, '')]; // override explicite : pas de repli
+      this.endpointIndex = 0;
+    }
     this.disabled = (await storageGet(K.disabled)) === '1';
 
     let id = config.deviceUserId ?? (await storageGet(K.deviceId));
@@ -309,10 +353,7 @@ class StaminaSDK {
     if (!this.configured) return null;
     try {
       const id = await this.getDeviceUserId();
-      const res = await this.fetchWithKey(
-        `${this.endpoint}/v1/sdk/attribution?device_user_id=${encodeURIComponent(id)}`,
-        { method: 'GET' },
-      );
+      const res = await this.request(`/v1/sdk/attribution?device_user_id=${encodeURIComponent(id)}`, { method: 'GET' });
       if (!res.ok && res.status !== 404) return null;
       const body = (await res.json()) as AttributionResult;
       if (body.status === 'resolved') await storageSet(K.attribution, JSON.stringify(body));
@@ -335,6 +376,50 @@ class StaminaSDK {
     } catch {
       await storageSet(K.pendingCustomerId, customerUserId);
     }
+  }
+
+  /**
+   * Lie l'identité STAMINA à RevenueCat, quel que soit l'état de l'app. Ne lève jamais.
+   * À appeler APRÈS Purchases.configure(), et à rappeler après chaque Purchases.logIn / logOut.
+   *
+   *  1. RC anonyme ($RCAnonymousID) et `logIn !== false` → Purchases.logIn(deviceUserId) :
+   *     RC aliase l'anonyme vers l'id STAMINA, les achats existants sont conservés.
+   *  2. RC déjà identifié par l'app (UUID maison, id de compte) → rien n'est modifié côté
+   *     RC ; l'id est retenu comme customer_user_id pour que le serveur lie le revenu.
+   *  3. Dans tous les cas, attribut abonné `stamina_device_user_id` = deviceUserId : il
+   *     voyage dans chaque webhook, indépendamment de l'identité RC.
+   */
+  async linkRevenueCat(purchases: PurchasesLike, opts: { logIn?: boolean } = {}): Promise<LinkRevenueCatResult> {
+    const deviceUserId = await this.getDeviceUserId();
+    let method: LinkRevenueCatResult['method'] = 'attribute';
+    let appUserId: string | null = null;
+
+    try {
+      const anonymous = await purchases.isAnonymous();
+      if (anonymous && opts.logIn !== false) {
+        await purchases.logIn(deviceUserId);
+        method = 'login';
+      }
+      appUserId = await purchases.getAppUserID();
+      if (appUserId === deviceUserId) {
+        if (method !== 'login') method = 'same';
+      } else if (appUserId && !anonymous) {
+        method = 'customer';
+        void this.setCustomerUserId(appUserId);
+      }
+    } catch (e) {
+      console.warn('[STAMINA] linkRevenueCat: identité RevenueCat indisponible', e);
+    }
+
+    let attributeSet = false;
+    try {
+      await purchases.setAttributes({ stamina_device_user_id: deviceUserId });
+      attributeSet = true;
+    } catch (e) {
+      console.warn('[STAMINA] linkRevenueCat: setAttributes a échoué', e);
+    }
+
+    return { deviceUserId, appUserId, method, attributeSet };
   }
 
   /** Prompt ATT iOS (true sur Android / module absent). À appeler après configure(). */
@@ -529,22 +614,30 @@ class StaminaSDK {
     return false;
   }
 
-  private fetchWithKey(url: string, init: { method: string; body?: string }): Promise<Response> {
+  /**
+   * Requête vers l'API avec repli d'adresse : on part de la dernière adresse qui a répondu ;
+   * si fetch lève (réseau), on passe à la suivante et on la retient. Si toutes échouent, on
+   * relance la dernière erreur (la queue réessaiera plus tard).
+   */
+  private async request(path: string, init: { method: string; body?: string }): Promise<Response> {
     if (!this.apiKey) throw new Error('Stamina.configure() must be called first');
-    return fetch(url, {
-      ...init,
-      headers: {
-        Authorization: `Bearer ${this.apiKey}`,
-        'Content-Type': 'application/json',
-      },
-    });
+    const headers = { Authorization: `Bearer ${this.apiKey}`, 'Content-Type': 'application/json' };
+    let lastError: unknown = null;
+    for (let tries = 0; tries < this.endpoints.length; tries++) {
+      const i = (this.endpointIndex + tries) % this.endpoints.length;
+      try {
+        const res = await fetch(`${this.endpoints[i]}${path}`, { ...init, headers });
+        this.endpointIndex = i;
+        return res;
+      } catch (e) {
+        lastError = e;
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error(String(lastError));
   }
 
   private post(path: string, body: unknown): Promise<Response> {
-    return this.fetchWithKey(`${this.endpoint}${path}`, {
-      method: 'POST',
-      body: JSON.stringify(body),
-    });
+    return this.request(path, { method: 'POST', body: JSON.stringify(body) });
   }
 }
 

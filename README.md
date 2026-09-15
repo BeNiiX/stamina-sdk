@@ -42,9 +42,11 @@ await Stamina.configure({
   apiKey: Platform.select({ ios: 'stam_ios_live_…', android: 'stam_android_live_…' })!,
 });
 
-// ⚠️ OBLIGATOIRE pour le revenu : identité partagée RevenueCat
+// ⚠️ OBLIGATOIRE pour le revenu : identité partagée RevenueCat.
+// Après Purchases.configure(), et à refaire après chaque Purchases.logIn / logOut de l'app.
+// Couvre tous les cas (RC anonyme, UUID maison, id de compte) — voir « Identité RevenueCat ».
 import Purchases from 'react-native-purchases';
-await Purchases.logIn(await Stamina.getDeviceUserId());
+await Stamina.linkRevenueCat(Purchases);
 
 // Events (taxonomy standard normalisée, le reste part en custom)
 await Stamina.sendEvent('login');
@@ -74,11 +76,12 @@ if (granted) await Stamina.refreshAttribution();
 | Méthode | Rôle |
 |---|---|
 | `configure(config)` | Init non bloquante ; install en arrière-plan avec retry/backoff (30s/2min/10min) |
-| `getDeviceUserId()` | Id anonyme stable — **à passer à RevenueCat** |
+| `getDeviceUserId()` | Id anonyme stable (UUID persisté, ou `configure({ deviceUserId })`) |
+| `linkRevenueCat(Purchases, { logIn? })` | Identité partagée RevenueCat, **tous cas couverts** — voir ci-dessous |
 | `sendEvent(name, subtype?, params?)` | Event ; `revenue`/`price` + `currency` pour le revenu |
 | `sendTestEvent()` | Vérification de connectivité (marche même SDK désactivé) |
 | `getAttribution()` / `refreshAttribution()` | Attribution résolue de l'install (cache / refetch) |
-| `setCustomerUserId(id)` | Lie ton id interne (opaque/hashé — jamais de PII brute) |
+| `setCustomerUserId(id)` | Lie ton id interne (opaque/hashé — jamais de PII brute) ; le revenu RevenueCat porté par cet id est aussi rattaché |
 | `requestTrackingAuthorization()` | Prompt ATT iOS (true sur Android) |
 | `flush()` | Vide la queue immédiatement |
 | `clearData()` | Reset complet (kill-switch inclus) |
@@ -91,7 +94,7 @@ if (granted) await Stamina.refreshAttribution();
 | Option | Défaut | Description |
 |---|---|---|
 | `apiKey` | — | Clé plateforme (`stam_ios_live_…` / `stam_android_live_…`) |
-| `endpoint` | worker de prod | Override de l'API d'ingestion |
+| `endpoint` | liste interne | Force une adresse unique (désactive le repli). Par défaut le SDK essaie `stamina-tracker.stamina.workers.dev` puis `api.getstamina.io` ; une adresse injoignable (erreur réseau) est écartée pour la durée du process |
 | `autoTrackSessions` | `true` | `session_start` (`session_id`, `session_number`) sur configure + retour au 1er plan après **≥ 30 min** d'arrière-plan ; `session_end` (`duration_s`) au passage en arrière-plan |
 | `advertisingId` | — | IDFA/GAID (les valeurs tout-à-zéro sont ignorées) |
 | `installReferrer` / `adservicesToken` / `webviewUserAgent` | auto si module présent | Signaux déterministes |
@@ -124,3 +127,24 @@ optionnelle : un `require(variable)` ou un require passé via une fonction fait 
 ```bash
 npm install && npm run typecheck
 ```
+
+## Identité RevenueCat
+
+Le serveur lie un webhook RevenueCat à un install si **l'un** de ces identifiants du payload
+(`app_user_id`, `original_app_user_id`, `aliases[]`, attribut abonné `stamina_device_user_id`)
+est égal au `device_user_id` **ou** au `customer_user_id` de l'install. `linkRevenueCat(Purchases)`
+s'occupe de tout, selon l'état de l'app :
+
+| Situation de l'app | Ce que fait `linkRevenueCat` | `method` |
+|---|---|---|
+| RevenueCat anonyme (`$RCAnonymousID`) | `Purchases.logIn(deviceUserId)` → RC crée un alias, achats conservés | `login` |
+| L'app passe déjà son UUID à RC **et** à `configure({ deviceUserId })` | Rien à changer | `same` |
+| L'app identifie RC avec son propre id (UUID maison, id de compte) | Id retenu comme `customer_user_id`, RC intact | `customer` |
+| Identité RC injoignable | — | `attribute` |
+
+Dans tous les cas l'attribut abonné `stamina_device_user_id` est posé (`Purchases.setAttributes`) :
+il voyage dans chaque webhook, indépendamment de l'identité RC. `{ logIn: false }` pour ne jamais
+toucher à l'identité RC (l'attribut suffit au rattachement).
+
+À rappeler après chaque `Purchases.logIn` / `logOut` de l'app (connexion, déconnexion) : RC change
+alors d'abonné et l'attribut / le `customer_user_id` doivent suivre.
