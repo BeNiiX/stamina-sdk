@@ -9,6 +9,8 @@
  *   expo-localization                          → locale + timezone
  *   react-native-device-info                   → WebView user-agent (signal critique)
  *   react-native-play-install-referrer         → Install Referrer (Android, déterministe)
+ *   react-native-attribution-token             → jeton AdServices (iOS, Apple Search Ads, déterministe)
+ *   @brigad/react-native-adservices            → idem (alternative)
  *   expo-tracking-transparency                 → prompt ATT (iOS)
  */
 
@@ -93,6 +95,25 @@ try {
   TrackingTransparency = null;
 }
 
+let AttributionTokenRaw: any = null;
+try {
+  AttributionTokenRaw = require('react-native-attribution-token');
+} catch {
+  AttributionTokenRaw = null;
+}
+let BrigadAdServicesRaw: any = null;
+try {
+  BrigadAdServicesRaw = require('@brigad/react-native-adservices');
+} catch {
+  BrigadAdServicesRaw = null;
+}
+const AdServicesModule: any =
+  AttributionTokenRaw?.getAttributionToken ? AttributionTokenRaw
+  : AttributionTokenRaw?.default?.getAttributionToken ? AttributionTokenRaw.default
+  : BrigadAdServicesRaw?.getAttributionToken ? BrigadAdServicesRaw
+  : BrigadAdServicesRaw?.default?.getAttributionToken ? BrigadAdServicesRaw.default
+  : null;
+
 let ExpoApplication: any = null;
 try {
   ExpoApplication = require('expo-application');
@@ -110,6 +131,7 @@ export const resolvedModules = {
   playInstallReferrer: !!PlayInstallReferrer,
   trackingTransparency: !!TrackingTransparency,
   expoApplication: !!ExpoApplication,
+  adServices: !!AdServicesModule,
 };
 
 /** IDFV (iOS) / Android ID — identifiant stable par éditeur, utile au dédoublonnage. */
@@ -171,6 +193,29 @@ export async function getInstallReferrer(timeoutMs = 2500): Promise<string | nul
       clearTimeout(timer);
       resolve(null);
     }
+  });
+}
+
+/**
+ * Jeton AdServices (iOS 14.3+) — Apple Search Ads. Généré localement par le
+ * framework AdServices, valable 24 h ; le serveur l'échange auprès d'Apple
+ * contre la campagne / le groupe / le mot-clé → attribution certaine.
+ * null sur Android, simulateur, module absent ou refus du système.
+ */
+export async function getAdServicesToken(timeoutMs = 3000): Promise<string | null> {
+  if (Platform.OS !== 'ios' || !AdServicesModule?.getAttributionToken) return null;
+  return new Promise<string | null>((resolve) => {
+    const timer = setTimeout(() => resolve(null), timeoutMs);
+    Promise.resolve()
+      .then(() => AdServicesModule.getAttributionToken())
+      .then((t: unknown) => {
+        clearTimeout(timer);
+        resolve(typeof t === 'string' && t.length > 0 ? t : null);
+      })
+      .catch(() => {
+        clearTimeout(timer);
+        resolve(null);
+      });
   });
 }
 

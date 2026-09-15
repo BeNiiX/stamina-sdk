@@ -94,10 +94,10 @@ if (granted) await Stamina.refreshAttribution();
 | Option | Défaut | Description |
 |---|---|---|
 | `apiKey` | — | Clé plateforme (`stam_ios_live_…` / `stam_android_live_…`) |
-| `endpoint` | liste interne | Force une adresse unique (désactive le repli). Par défaut le SDK essaie `stamina-tracker.stamina.workers.dev` puis `api.getstamina.io` ; une adresse injoignable (erreur réseau) est écartée pour la durée du process |
+| `endpoint` | liste interne | Force une adresse unique (désactive le repli). Par défaut le SDK essaie `api.getstamina.io` puis `stamina-tracker.stamina.workers.dev` ; une adresse injoignable (erreur réseau) est écartée pour la durée du process |
 | `autoTrackSessions` | `true` | `session_start` (`session_id`, `session_number`) sur configure + retour au 1er plan après **≥ 30 min** d'arrière-plan ; `session_end` (`duration_s`) au passage en arrière-plan |
 | `advertisingId` | — | IDFA/GAID (les valeurs tout-à-zéro sont ignorées) |
-| `installReferrer` / `adservicesToken` / `webviewUserAgent` | auto si module présent | Signaux déterministes |
+| `installReferrer` / `adservicesToken` / `webviewUserAgent` | auto si module présent (`react-native-play-install-referrer`, `react-native-attribution-token` ou `@brigad/react-native-adservices`, `react-native-device-info`) | Signaux déterministes (Android Install Referrer, jeton AdServices iOS = Apple Search Ads) |
 | `customerUserId` | — | Id interne (retry auto en cas d'échec) |
 | `googleAdsConsent` | — | `{ adUserData: 'granted' \| 'denied' \| 'unspecified' }` (DMA) |
 

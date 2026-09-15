@@ -24,6 +24,7 @@ import {
   AppState,
   collectDeviceInfo,
   getInstallReferrer,
+  getAdServicesToken,
   getVendorId,
   Platform,
   requestTrackingPermission,
@@ -41,8 +42,8 @@ import { storageGet, storageRemove, storageSet } from './storage';
  * prennent à leur prochain build, sans modification de code.
  */
 const ENDPOINTS = [
-  'https://stamina-tracker.stamina.workers.dev', // adresse historique (repli permanent)
-  'https://api.getstamina.io', // domaine custom — passer en 1re position quand la zone est active
+  'https://api.getstamina.io', // domaine custom (zone active depuis le 2026-09-15)
+  'https://stamina-tracker.stamina.workers.dev', // adresse historique : repli permanent, jamais désactivée
 ];
 
 const K = {
@@ -100,7 +101,11 @@ export type StaminaConfig = {
   deviceUserId?: string;
   /** Android : referrer Play Store (auto-collecté si react-native-play-install-referrer présent). */
   installReferrer?: string;
-  /** iOS : token AdServices (Apple Search Ads) si récupéré côté natif. */
+  /**
+   * iOS : jeton AdServices (Apple Search Ads). Auto-collecté si
+   * react-native-attribution-token (ou @brigad/react-native-adservices) est installé ;
+   * à passer ici seulement si l'app le récupère déjà elle-même.
+   */
   adservicesToken?: string;
   /** IDFA / GAID si l'app a la permission (ATT / AD_ID). Les valeurs tout-à-zéro sont ignorées. */
   advertisingId?: string;
@@ -523,7 +528,7 @@ class StaminaSDK {
         webview_user_agent: config.webviewUserAgent ?? info.webview_user_agent,
         install_referrer: referrer,
         idfv: Platform.OS === 'ios' ? await getVendorId() : null,
-        adservices_token: config.adservicesToken ?? null,
+        adservices_token: config.adservicesToken ?? (Platform.OS === 'ios' ? await getAdServicesToken() : null),
         idfa: Platform.OS === 'ios' ? adId : null,
         gaid: Platform.OS === 'android' ? adId : null,
         customer_user_id: config.customerUserId ?? null,
