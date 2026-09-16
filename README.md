@@ -108,7 +108,13 @@ if (granted) await Stamina.refreshAttribution();
 - **Install** : une seule fois, retry backoff 30s → 2min → 10min, puis au prochain launch.
 - **Queue offline** persistée (500 max), flush par batch de 100 + **timer 20 s** + backoff
   exponentiel (30 s → 5 min) sur échec réseau.
-- **Kill-switch** : clé rejetée (401/403) → plus aucun envoi jusqu'à `clearData()`.
+- **Kill-switch** : clé rejetée par le Worker (401/403 **JSON** `{ error }`) → plus aucun envoi jusqu'à `clearData()`.
+  Un 403 HTML (challenge Cloudflare, proxy, portail captif) est traité comme une panne transitoire → backoff, jamais de coupure.
+- **File verrouillée** : toutes les écritures de la file sont sérialisées et le flush ne retire que les événements
+  effectivement envoyés (id local) → aucun événement perdu même en envois concurrents. Une file corrompue est réinitialisée sans exception.
+- **Timeout réseau 15 s** par requête (AbortController) : une connexion qui pend ne bloque jamais la file.
+- **`configure()` idempotent** : rappelé (hot reload, double montage), il remplace le listener AppState et le timer au lieu de les doubler ; les sessions sont sérialisées (une seule `session_start`).
+- **Audit production 2026-09-16** : harnais Node (React Native Android simulé) contre l'API live — 15 scénarios verts (concurrence, file corrompue, AsyncStorage en erreur, 403 HTML, requête pendante, clé invalide, zéro promesse rejetée non gérée).
 - **Hygiène** : GAID/IDFA tout-à-zéro ignorés ; ne jamais mettre de PII brute dans
   `params`/`customerUserId` (persistés localement pour le retry).
 - **WebView UA** collecté si `react-native-device-info` est présent — c'est le signal qui

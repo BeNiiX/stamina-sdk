@@ -230,22 +230,32 @@ export async function requestTrackingPermission(): Promise<boolean> {
   }
 }
 
+/** Chaque signal est lu dans son propre garde-fou : un module natif qui lève ne doit jamais empêcher l'install. */
+function safe<T>(read: () => T, fallback: T): T {
+  try {
+    const v = read();
+    return v === undefined ? fallback : v;
+  } catch {
+    return fallback;
+  }
+}
+
 export async function collectDeviceInfo(): Promise<CollectedDeviceInfo> {
-  const screen = Dimensions?.get?.('screen');
-  const locales = ExpoLocalization?.getLocales?.();
-  const calendars = ExpoLocalization?.getCalendars?.();
+  const screen = safe(() => Dimensions?.get?.('screen'), null);
+  const locales = safe(() => ExpoLocalization?.getLocales?.(), null);
+  const calendars = safe(() => ExpoLocalization?.getCalendars?.(), null);
   return {
-    os_version: Platform.Version != null ? String(Platform.Version) : null,
-    device_model: ExpoDevice?.modelId ?? ExpoDevice?.modelName ?? null,
-    device_manufacturer: ExpoDevice?.manufacturer ?? null,
+    os_version: safe(() => (Platform.Version != null ? String(Platform.Version) : null), null),
+    device_model: safe(() => ExpoDevice?.modelId ?? ExpoDevice?.modelName ?? null, null),
+    device_manufacturer: safe(() => ExpoDevice?.manufacturer ?? null, null),
     screen_w: screen ? Math.round(screen.width) : null,
     screen_h: screen ? Math.round(screen.height) : null,
     screen_scale: typeof screen?.scale === 'number' ? screen.scale : null,
-    color_scheme: Appearance?.getColorScheme?.() ?? null,
-    locale: locales?.[0]?.languageTag ?? null,
+    color_scheme: safe(() => Appearance?.getColorScheme?.() ?? null, null),
+    locale: safe(() => locales?.[0]?.languageTag ?? null, null),
     timezone:
-      calendars?.[0]?.timeZone ??
-      (typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone : null) ??
+      safe(() => calendars?.[0]?.timeZone ?? null, null) ??
+      safe(() => (typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone : null), null) ??
       null,
     webview_user_agent: await getWebViewUserAgent(),
     modules: resolvedModules,

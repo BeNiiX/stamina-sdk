@@ -64,6 +64,7 @@ const FLUSH_INTERVAL_MS = 20 * 1000;
 const INSTALL_RETRY_DELAYS_MS = [30_000, 120_000, 600_000]; // 30s, 2min, 10min
 const MAX_QUEUE = 500;
 const BATCH_SIZE = 100;
+const REQUEST_TIMEOUT_MS = 15_000; // une requête qui pend ne doit jamais bloquer la file
 const ZERO_ID_RE = /^[0-]+$/;
 
 /** Sous-ensemble de l'API `react-native-purchases` utilisé par linkRevenueCat(). */
@@ -152,6 +153,8 @@ const STANDARD_EVENTS = new Set([
 ]);
 
 type QueuedEvent = {
+  /** id local : permet de retirer de la file exactement les events envoyés, même si d'autres sont arrivés entre-temps */
+  id: string;
   name: string;
   subtype: string | null;
   revenue?: number;
@@ -207,6 +210,16 @@ class StaminaSDK {
   private flushTimer: ReturnType<typeof setInterval> | null = null;
   private appStateSub: { remove?: () => void } | null = null;
   private lastConfig: StaminaConfig | null = null;
+  /** Verrou de la file : toutes les lectures-écritures de la queue sont sérialisées (pas d'event perdu). */
+  private queueLock: Promise<void> = Promise.resolve();
+  /** Verrou des sessions : deux passages au 1er plan concurrents (double configure, hot reload) ne créent qu'une session. */
+  private sessionLock: Promise<void> = Promise.resolve();
+
+  private withSessionLock(run: () => Promise<void>): Promise<void> {
+    const p = this.sessionLock.then(run, run);
+    this.sessionLock = p.catch(() => undefined);
+    return p;
+  }
 
   // ── API publique ───────────────────────────────────────────────────────────
 
@@ -218,6 +231,11 @@ class StaminaSDK {
       console.warn('[STAMINA] configure: apiKey manquante pour cette plateforme — SDK inactif.');
       return;
     }
+    // configure() rappelé (hot reload, double montage) : on repart propre, sans doubler les listeners
+    this.appStateSub?.remove?.();
+    this.appStateSub = null;
+    if (this.flushTimer) clearInterval(this.flushTimer);
+    this.flushTimer = null;
     this.apiKey = config.apiKey.trim();
     this.lastConfig = config;
     if (!resolvedModules.asyncStorage) {
@@ -228,10 +246,10 @@ class StaminaSDK {
           'chaque lancement sera compté comme un nouvel install. Installe-le : npx expo install @react-native-async-storage/async-storage',
       );
     }
-    if (config.endpoint) {
-      this.endpoints = [config.endpoint.replace(/\/$/, '')]; // override explicite : pas de repli
-      this.endpointIndex = 0;
-    }
+    // override explicite = adresse unique sans repli ; sinon retour à la liste par défaut (un configure()
+    // précédent avec endpoint ne doit pas déteindre sur le suivant)
+    this.endpoints = config.endpoint ? [config.endpoint.replace(/\/$/, '')] : [...ENDPOINTS];
+    this.endpointIndex = 0;
     this.disabled = (await storageGet(K.disabled)) === '1';
 
     let id = config.deviceUserId ?? (await storageGet(K.deviceId));
@@ -288,6 +306,7 @@ class StaminaSDK {
     const revenue = coerceRevenue(params);
 
     const ev: QueuedEvent = {
+      id: uuid(),
       name: isStandard ? normalized : 'custom',
       subtype: normalized === 'onboarding' && subtype ? normalizeStepName(subtype) : (subtype ?? (isStandard ? null : normalized)),
       ts: new Date().toISOString(),
@@ -477,7 +496,11 @@ class StaminaSDK {
    * Retour au 1er plan (ou configure) : nouvelle session si aucune session ouverte
    * ou si la dernière activité remonte à ≥ 30 min. Sinon la session en cours continue.
    */
-  private async onForeground(): Promise<void> {
+  private onForeground(): Promise<void> {
+    return this.withSessionLock(() => this.startSessionIfNeeded());
+  }
+
+  private async startSessionIfNeeded(): Promise<void> {
     if (this.disabled) return;
     const now = Date.now();
     const lastActivity = Number((await storageGet(K.lastActivity)) ?? 0);
@@ -496,7 +519,11 @@ class StaminaSDK {
   }
 
   /** Passage en arrière-plan : session_end avec la durée écoulée depuis le début de session. */
-  private async onBackground(): Promise<void> {
+  private onBackground(): Promise<void> {
+    return this.withSessionLock(() => this.endSession());
+  }
+
+  private async endSession(): Promise<void> {
     if (this.disabled) return;
     const sessionId = await storageGet(K.sessionId);
     if (!sessionId) return;
@@ -538,7 +565,7 @@ class StaminaSDK {
         await storageSet(K.installSent, '1');
         return;
       }
-      if (this.handleAuthFailure(res.status)) return;
+      if (await this.handleAuthFailure(res)) return;
       throw new Error(`install HTTP ${res.status}`);
     } catch {
       const delay = INSTALL_RETRY_DELAYS_MS[attempt];
@@ -549,19 +576,43 @@ class StaminaSDK {
     }
   }
 
-  private async enqueue(ev: QueuedEvent): Promise<void> {
+  /** Lecture tolérante : une file corrompue (JSON invalide, mauvais type) est remise à zéro, jamais une exception. */
+  private async readQueue(): Promise<QueuedEvent[]> {
     const raw = await storageGet(K.queue);
-    const queue: QueuedEvent[] = raw ? JSON.parse(raw) : [];
-    queue.push(ev);
-    await storageSet(K.queue, JSON.stringify(queue.slice(-MAX_QUEUE)));
+    if (!raw) return [];
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (!Array.isArray(parsed)) throw new Error('queue is not an array');
+      return parsed.filter((e): e is QueuedEvent => !!e && typeof e === 'object' && typeof (e as QueuedEvent).name === 'string');
+    } catch {
+      console.warn('[STAMINA] file d\'événements corrompue — réinitialisée.');
+      await storageRemove(K.queue);
+      return [];
+    }
+  }
+
+  /** Sérialise une modification de la file (lecture → transformation → écriture) derrière un verrou. */
+  private withQueue(mutate: (queue: QueuedEvent[]) => QueuedEvent[]): Promise<void> {
+    const run = async () => {
+      const queue = await this.readQueue();
+      const next = mutate(queue);
+      if (next.length === 0) await storageRemove(K.queue);
+      else await storageSet(K.queue, JSON.stringify(next.slice(-MAX_QUEUE)));
+    };
+    const p = this.queueLock.then(run, run);
+    this.queueLock = p.catch(() => undefined);
+    return p;
+  }
+
+  private enqueue(ev: QueuedEvent): Promise<void> {
+    return this.withQueue((queue) => [...queue, ev]);
   }
 
   private ensureFlushTimer(): void {
     if (this.flushTimer || !this.configured) return;
     this.flushTimer = setInterval(() => {
       void (async () => {
-        const raw = await storageGet(K.queue);
-        const empty = !raw || raw === '[]';
+        const empty = (await this.readQueue()).length === 0;
         if (empty) {
           if (this.flushTimer) clearInterval(this.flushTimer);
           this.flushTimer = null;
@@ -577,8 +628,7 @@ class StaminaSDK {
     if (Date.now() < this.nextFlushAllowedAt) return; // backoff en cours
     this.flushing = true;
     try {
-      const raw = await storageGet(K.queue);
-      const queue: QueuedEvent[] = raw ? JSON.parse(raw) : [];
+      const queue = await this.readQueue();
       if (queue.length === 0) return;
       const batch = queue.slice(0, BATCH_SIZE);
       const res = await this.post('/v1/sdk/events', {
@@ -588,12 +638,13 @@ class StaminaSDK {
       if (res.ok) {
         this.flushFailCount = 0;
         this.nextFlushAllowedAt = 0;
-        await storageSet(K.queue, JSON.stringify(queue.slice(batch.length)));
+        const sent = new Set(batch.map((e) => e.id));
+        await this.withQueue((q) => q.filter((e) => !sent.has(e.id))); // ne retire QUE les envoyés
         if (queue.length > batch.length) {
           this.flushing = false;
           return this.flushQueue();
         }
-      } else if (!this.handleAuthFailure(res.status)) {
+      } else if (!(await this.handleAuthFailure(res))) {
         this.applyFlushBackoff();
       }
     } catch {
@@ -609,14 +660,25 @@ class StaminaSDK {
     this.nextFlushAllowedAt = Date.now() + backoff;
   }
 
-  /** Clé rejetée → kill-switch persistant (leçon AppSprint). */
-  private handleAuthFailure(status: number): boolean {
-    if (status === 401 || status === 403) {
-      this.disabled = true;
-      void storageSet(K.disabled, '1');
-      return true;
+  /**
+   * Clé rejetée par NOTRE API → kill-switch persistant (leçon AppSprint).
+   * Seule une réponse 401/403 JSON `{ error: … }` émise par le Worker compte : un 403 HTML
+   * (challenge Cloudflare, proxy d'entreprise, portail captif) est une panne transitoire → backoff.
+   */
+  private async handleAuthFailure(res: Response): Promise<boolean> {
+    if (res.status !== 401 && res.status !== 403) return false;
+    try {
+      const ct = res.headers?.get?.('content-type') ?? '';
+      if (!ct.includes('application/json')) return false;
+      const body = (await res.json()) as { error?: unknown };
+      if (typeof body?.error !== 'string') return false;
+    } catch {
+      return false;
     }
-    return false;
+    this.disabled = true;
+    void storageSet(K.disabled, '1');
+    console.warn('[STAMINA] clé API rejetée par le serveur — SDK désactivé jusqu\'à clearData().');
+    return true;
   }
 
   /**
@@ -630,12 +692,16 @@ class StaminaSDK {
     let lastError: unknown = null;
     for (let tries = 0; tries < this.endpoints.length; tries++) {
       const i = (this.endpointIndex + tries) % this.endpoints.length;
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS) : null;
       try {
-        const res = await fetch(`${this.endpoints[i]}${path}`, { ...init, headers });
+        const res = await fetch(`${this.endpoints[i]}${path}`, { ...init, headers, ...(ctrl ? { signal: ctrl.signal } : {}) });
         this.endpointIndex = i;
         return res;
       } catch (e) {
         lastError = e;
+      } finally {
+        if (timer) clearTimeout(timer);
       }
     }
     throw lastError instanceof Error ? lastError : new Error(String(lastError));
