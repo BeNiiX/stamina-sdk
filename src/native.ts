@@ -9,8 +9,8 @@
  *   expo-localization                          → locale + timezone
  *   react-native-device-info                   → WebView user-agent (signal critique)
  *   react-native-play-install-referrer         → Install Referrer (Android, déterministe)
- *   react-native-attribution-token             → jeton AdServices (iOS, Apple Search Ads, déterministe)
- *   @brigad/react-native-adservices            → idem (alternative)
+ *   react-native-attribution-token             → jeton AdServices (iOS, Apple Search Ads, déterministe) — RECOMMANDÉ
+ *   @brigad/react-native-adservices            → idem (alternative, non maintenue depuis 2022)
  *   expo-tracking-transparency                 → prompt ATT (iOS)
  */
 

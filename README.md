@@ -11,10 +11,11 @@ npm install stamina-react-native
 # OBLIGATOIRE : async-storage (sans lui, l'identifiant n'est pas persisté → un « install » par lancement)
 # recommandé : expo-device (modèle), expo-localization (langue/fuseau), expo-application (IDFV)
 npx expo install @react-native-async-storage/async-storage expo-device expo-localization expo-application
-# optionnels mais conseillés :
+# signaux déterministes (à installer d'office : c'est ce qui rend l'attribution certaine) :
 npx expo install expo-tracking-transparency        # prompt ATT iOS
 npm install react-native-device-info               # WebView UA (signal de matching critique)
 npm install react-native-play-install-referrer     # Install Referrer Android (déterministe)
+npm install react-native-attribution-token         # jeton AdServices iOS = Apple Search Ads (campagne + mot-clé, déterministe)
 ```
 
 ### Plugin Expo (obligatoire pour les builds EAS)
