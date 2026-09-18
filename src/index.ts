@@ -23,15 +23,23 @@
 import {
   AppState,
   collectDeviceInfo,
+  getAdvertisingId,
   getInstallReferrer,
   getAdServicesToken,
+  getTrackingStatus,
   getVendorId,
   Platform,
-  requestTrackingPermission,
+  requestTrackingAuthorization,
   resolvedModules,
   type CollectedDeviceInfo,
+  type TrackingStatus,
 } from './native';
-import { storageGet, storageRemove, storageSet } from './storage';
+import { storageGet, storageIsPersistent, storageRemove, storageSet } from './storage';
+
+export type { CollectedDeviceInfo, TrackingStatus } from './native';
+
+/** À garder aligné sur package.json (envoyé dans extras.sdk_version de chaque install). */
+export const SDK_VERSION = '0.6.0';
 
 /**
  * Adresses de l'API d'ingestion, essayées dans l'ordre. Une adresse injoignable (erreur
@@ -57,6 +65,7 @@ const K = {
   disabled: '@stamina/disabled',
   attribution: '@stamina/attribution',
   pendingCustomerId: '@stamina/pending_customer_id',
+  pendingAdvertisingId: '@stamina/pending_advertising_id',
 } as const;
 
 const SESSION_TIMEOUT_MS = 30 * 60 * 1000; // 30 min d'arrière-plan = nouvelle session (Mixpanel/Amplitude/AppSprint)
@@ -100,17 +109,16 @@ export type StaminaConfig = {
   endpoint?: string;
   /** Forcer un id (sinon UUID généré et persisté au 1er lancement). */
   deviceUserId?: string;
-  /** Android : referrer Play Store (auto-collecté si react-native-play-install-referrer présent). */
+  /** Android : referrer Play Store. Auto-collecté par le module natif ; à passer seulement si l'app le lit déjà. */
   installReferrer?: string;
-  /**
-   * iOS : jeton AdServices (Apple Search Ads). Auto-collecté si
-   * react-native-attribution-token (ou @brigad/react-native-adservices) est installé ;
-   * à passer ici seulement si l'app le récupère déjà elle-même.
-   */
+  /** iOS : jeton AdServices (Apple Search Ads). Auto-collecté par le module natif ; à passer seulement si l'app le lit déjà. */
   adservicesToken?: string;
-  /** IDFA / GAID si l'app a la permission (ATT / AD_ID). Les valeurs tout-à-zéro sont ignorées. */
+  /**
+   * IDFA / GAID. Auto-collecté par le module natif (IDFA seulement si ATT déjà autorisé au moment de
+   * l'install ; sinon envoyé après requestTrackingAuthorization()). Les valeurs tout-à-zéro sont ignorées.
+   */
   advertisingId?: string;
-  /** WebView UA (auto-collecté si react-native-device-info présent). */
+  /** WebView UA. Auto-collecté par le module natif. */
   webviewUserAgent?: string;
   /** Ton id utilisateur interne (opaque/hashé, jamais de PII brute). */
   customerUserId?: string;
@@ -238,13 +246,18 @@ class StaminaSDK {
     this.flushTimer = null;
     this.apiKey = config.apiKey.trim();
     this.lastConfig = config;
-    if (!resolvedModules.asyncStorage) {
+    if (!resolvedModules.native && Platform.OS !== 'web') {
+      // Expo Go, ou build fait sans prebuild après l'ajout du paquet : les signaux natifs
+      // (AdServices, IDFA/GAID, IDFV, Install Referrer, UA WebView) manquent → attribution dégradée.
+      console.warn(
+        '[STAMINA] module natif absent : lance `npx expo prebuild` puis un nouveau build (EAS ou local). ' +
+          'Dans Expo Go c\'est attendu.',
+      );
+    }
+    if (!storageIsPersistent) {
       // Sans persistance, l'identifiant change à chaque lancement → un « install » par
       // ouverture d'app. C'est un défaut d'intégration, pas un comportement normal.
-      console.warn(
-        '[STAMINA] @react-native-async-storage/async-storage introuvable : identifiant non persisté, ' +
-          'chaque lancement sera compté comme un nouvel install. Installe-le : npx expo install @react-native-async-storage/async-storage',
-      );
+      console.warn('[STAMINA] aucun stockage persistant : chaque lancement sera compté comme un nouvel install.');
     }
     // override explicite = adresse unique sans repli ; sinon retour à la liste par défaut (un configure()
     // précédent avec endpoint ne doit pas déteindre sur le suivant)
@@ -276,6 +289,10 @@ class StaminaSDK {
     const pendingCustomer = await storageGet(K.pendingCustomerId);
     if (config.customerUserId) void this.setCustomerUserId(config.customerUserId);
     else if (pendingCustomer) void this.setCustomerUserId(pendingCustomer);
+
+    // IDFA/GAID obtenu après l'install (ATT accordé) mais non transmis (réseau) → retry
+    const pendingAdId = await storageGet(K.pendingAdvertisingId);
+    if (pendingAdId) void this.sendAdvertisingId(pendingAdId);
 
     void this.flushQueue();
     this.ensureFlushTimer();
@@ -402,6 +419,21 @@ class StaminaSDK {
     }
   }
 
+  /** Rattache l'IDFA/GAID obtenu après l'install (prompt ATT accepté). Retry auto au prochain configure. */
+  private async sendAdvertisingId(advertisingId: string): Promise<void> {
+    if (!advertisingId || ZERO_ID_RE.test(advertisingId) || this.disabled) return;
+    try {
+      const res = await this.post('/v1/sdk/identify', {
+        device_user_id: await this.getDeviceUserId(),
+        advertising_id: advertisingId,
+      });
+      if (res.ok) await storageRemove(K.pendingAdvertisingId);
+      else await storageSet(K.pendingAdvertisingId, advertisingId);
+    } catch {
+      await storageSet(K.pendingAdvertisingId, advertisingId);
+    }
+  }
+
   /**
    * Lie l'identité STAMINA à RevenueCat, quel que soit l'état de l'app. Ne lève jamais.
    * À appeler APRÈS Purchases.configure(), et à rappeler après chaque Purchases.logIn / logOut.
@@ -446,9 +478,23 @@ class StaminaSDK {
     return { deviceUserId, appUserId, method, attributeSet };
   }
 
-  /** Prompt ATT iOS (true sur Android / module absent). À appeler après configure(). */
+  /**
+   * Prompt ATT iOS (true sur Android). À appeler après configure(), jamais sur le tout premier écran.
+   * Si l'utilisateur accepte, l'IDFA est lu et rattaché à l'install (l'install est parti avant le
+   * prompt, donc sans IDFA).
+   */
   async requestTrackingAuthorization(): Promise<boolean> {
-    return requestTrackingPermission();
+    const status = await requestTrackingAuthorization();
+    if (status === 'authorized' && Platform.OS === 'ios' && !this.lastConfig?.advertisingId) {
+      const id = await getAdvertisingId();
+      if (id) void this.sendAdvertisingId(id);
+    }
+    return status === 'authorized';
+  }
+
+  /** Statut ATT courant (iOS) — « authorized » sur Android. */
+  getTrackingStatus(): TrackingStatus {
+    return getTrackingStatus();
   }
 
   /** Vide la queue immédiatement. */
@@ -542,12 +588,13 @@ class StaminaSDK {
     if (this.disabled) return;
     try {
       if ((await storageGet(K.installSent)) === '1') return;
-      const info = await collectDeviceInfo();
+      const { modules, app_version, app_build, att_status, ...info } = await collectDeviceInfo();
       const referrer = config.installReferrer ?? (await getInstallReferrer());
+      // IDFA/GAID : fourni par l'app, sinon lu par le module natif (IDFA seulement si ATT déjà accordé)
       const adId =
         config.advertisingId && !ZERO_ID_RE.test(config.advertisingId)
           ? config.advertisingId
-          : null;
+          : await getAdvertisingId();
 
       const res = await this.post('/v1/sdk/install', {
         device_user_id: await this.getDeviceUserId(),
@@ -559,7 +606,14 @@ class StaminaSDK {
         idfa: Platform.OS === 'ios' ? adId : null,
         gaid: Platform.OS === 'android' ? adId : null,
         customer_user_id: config.customerUserId ?? null,
-        extras: config.googleAdsConsent ? { google_ads_consent: config.googleAdsConsent } : null,
+        extras: {
+          sdk_version: SDK_VERSION,
+          sdk_native: !!modules?.native,
+          app_version,
+          app_build,
+          att_status,
+          ...(config.googleAdsConsent ? { google_ads_consent: config.googleAdsConsent } : {}),
+        },
       });
       if (res.ok) {
         await storageSet(K.installSent, '1');

@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["StaminaNativeModule"]
+  },
+  "android": {
+    "modules": ["io.getstamina.sdk.StaminaNativeModule"]
+  }
+}

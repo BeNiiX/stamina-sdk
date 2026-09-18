@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <!-- Fusionnées dans le manifest de l'app par le manifest merger : plus besoin du plugin Expo
+       pour que le GAID soit lisible (le plugin reste utile pour la chaîne ATT iOS). -->
+  <uses-permission android:name="android.permission.INTERNET" />
+  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+  <uses-permission android:name="com.google.android.gms.permission.AD_ID" />
+</manifest>

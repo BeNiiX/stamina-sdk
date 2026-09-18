@@ -1,0 +1,28 @@
+// Module natif STAMINA — build Android. Le plugin `expo-module-gradle-plugin` (fourni par
+// expo-modules-core, résolu via `useExpoModules()` du settings.gradle de l'app) applique
+// Kotlin, les versions de SDK de l'app hôte et la dépendance expo-modules-core.
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'io.getstamina'
+version = '0.6.0'
+
+android {
+  namespace "io.getstamina.sdk"
+  defaultConfig {
+    versionCode 1
+    versionName "0.6.0"
+  }
+  lintOptions {
+    abortOnError false
+  }
+}
+
+dependencies {
+  // Install Referrer Play Store (attribution déterministe Android)
+  implementation "com.android.installreferrer:installreferrer:2.2"
+  // GAID (respect de Limit Ad Tracking)
+  implementation "com.google.android.gms:play-services-ads-identifier:18.1.0"
+}

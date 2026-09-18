@@ -8,17 +8,34 @@ gap analysis vs AppSprint : `docs/06-SDK-GAP-ANALYSIS.md`.
 
 ```bash
 npm install stamina-react-native
-# OBLIGATOIRE : async-storage (sans lui, l'identifiant n'est pas persisté → un « install » par lancement)
-# recommandé : expo-device (modèle), expo-localization (langue/fuseau), expo-application (IDFV)
-npx expo install @react-native-async-storage/async-storage expo-device expo-localization expo-application
-# signaux déterministes (à installer d'office : c'est ce qui rend l'attribution certaine) :
-npx expo install expo-tracking-transparency        # prompt ATT iOS
-npm install react-native-device-info               # WebView UA (signal de matching critique)
-npm install react-native-play-install-referrer     # Install Referrer Android (déterministe)
-npm install react-native-attribution-token         # jeton AdServices iOS = Apple Search Ads (campagne + mot-clé, déterministe)
+npx expo prebuild          # (ou un build EAS) : le module natif embarqué est autolinké, rien à ajouter
 ```
 
-### Plugin Expo (obligatoire pour les builds EAS)
+**Zéro dépendance tierce.** Depuis 0.6.0 le paquet embarque son propre module natif (Swift + Kotlin,
+Expo Modules API, autolinké via `expo-module.config.json`) qui collecte tout ce qui demandait avant
+un paquet communautaire :
+
+| Signal | iOS | Android |
+|---|---|---|
+| Jeton **AdServices** (Apple Search Ads → campagne, groupe, mot-clé, déterministe) | `AAAttribution.attributionToken()` | — |
+| **Install Referrer** Play Store (déterministe) | — | `InstallReferrerClient` |
+| **IDFA / GAID** (tout-à-zéro et « Limit Ad Tracking » ignorés) | `ASIdentifierManager` si ATT autorisé | `AdvertisingIdClient` hors main thread |
+| Prompt + statut **ATT** | `ATTrackingManager` | toujours `authorized` |
+| **IDFV** / Android ID | `identifierForVendor` | `ANDROID_ID` |
+| **User-agent WebView** (signal n°1 du matching probabiliste) | `WKWebView` | `WebSettings.getDefaultUserAgent` |
+| Modèle exact (`iPhone15,2`), fabricant, locale, fuseau, version/build de l'app | ✓ | ✓ |
+| **Stockage** persistant (id, file d'événements, sessions) | `UserDefaults` suite dédiée | `SharedPreferences` dédiées |
+
+Prérequis : app Expo (SDK ≥ 52) ou React Native nue avec `expo-modules-core` (`npx install-expo-modules`).
+Un **nouveau build natif** est nécessaire après l'installation (pas d'OTA) ; dans Expo Go le module est
+absent et le SDK le signale (`[STAMINA] module natif absent`).
+
+Migration depuis < 0.6 : rien à faire. Les données écrites dans AsyncStorage (id, sessions, file) sont
+reprises dans le stockage natif au premier lancement, clé par clé. Les paquets communautaires encore
+présents dans l'app (`react-native-device-info`, `expo-tracking-transparency`…) ne servent plus que de repli
+quand le module natif n'est pas lié ; ils peuvent être retirés s'ils ne servent qu'à STAMINA.
+
+### Plugin Expo (recommandé)
 
 ```json
 {
@@ -28,9 +45,10 @@ npm install react-native-attribution-token         # jeton AdServices iOS = Appl
 }
 ```
 
-Injecte au prebuild : `NSUserTrackingUsageDescription` (iOS) + permissions `INTERNET`,
-`ACCESS_NETWORK_STATE`, `AD_ID` (Android). **Sans lui, le build Android part sans AD_ID →
-GAID silencieusement absent.** Option `advertisingAttributionEndpoint` pour SKAN.
+Injecte au prebuild `NSUserTrackingUsageDescription` (iOS — sans cette clé le prompt ATT ne s'affiche pas
+et `requestTrackingAuthorization()` renvoie `false`). Les permissions Android (`INTERNET`,
+`ACCESS_NETWORK_STATE`, `AD_ID`) sont déclarées par le manifest du module lui-même et fusionnées
+automatiquement ; le plugin les garantit aussi. Option `advertisingAttributionEndpoint` pour SKAN.
 
 ## Usage
 
@@ -83,11 +101,12 @@ if (granted) await Stamina.refreshAttribution();
 | `sendTestEvent()` | Vérification de connectivité (marche même SDK désactivé) |
 | `getAttribution()` / `refreshAttribution()` | Attribution résolue de l'install (cache / refetch) |
 | `setCustomerUserId(id)` | Lie ton id interne (opaque/hashé — jamais de PII brute) ; le revenu RevenueCat porté par cet id est aussi rattaché |
-| `requestTrackingAuthorization()` | Prompt ATT iOS (true sur Android) |
+| `requestTrackingAuthorization()` | Prompt ATT iOS (true sur Android). Si accepté, l'IDFA est lu et rattaché à l'install (`/v1/sdk/identify`) |
+| `getTrackingStatus()` | `authorized` / `denied` / `restricted` / `not_determined` / `unavailable` |
 | `flush()` | Vide la queue immédiatement |
 | `clearData()` | Reset complet (kill-switch inclus) |
 | `isInitialized()` / `isSdkDisabled()` | État |
-| `getDeviceInfo()` | Diagnostic des signaux collectés |
+| `getDeviceInfo()` | Diagnostic des signaux collectés — `modules.native` doit être `true` en prod |
 | `destroy()` | Coupe timers/listeners |
 
 ### Config
@@ -97,8 +116,8 @@ if (granted) await Stamina.refreshAttribution();
 | `apiKey` | — | Clé plateforme (`stam_ios_live_…` / `stam_android_live_…`) |
 | `endpoint` | liste interne | Force une adresse unique (désactive le repli). Par défaut le SDK essaie `api.getstamina.io` puis `stamina-tracker.stamina.workers.dev` ; une adresse injoignable (erreur réseau) est écartée pour la durée du process |
 | `autoTrackSessions` | `true` | `session_start` (`session_id`, `session_number`) sur configure + retour au 1er plan après **≥ 30 min** d'arrière-plan ; `session_end` (`duration_s`) au passage en arrière-plan |
-| `advertisingId` | — | IDFA/GAID (les valeurs tout-à-zéro sont ignorées) |
-| `installReferrer` / `adservicesToken` / `webviewUserAgent` | auto si module présent (`react-native-play-install-referrer`, `react-native-attribution-token` ou `@brigad/react-native-adservices`, `react-native-device-info`) | Signaux déterministes (Android Install Referrer, jeton AdServices iOS = Apple Search Ads) |
+| `advertisingId` | auto (module natif) | IDFA/GAID si l'app le lit déjà elle-même (les valeurs tout-à-zéro sont ignorées) |
+| `installReferrer` / `adservicesToken` / `webviewUserAgent` | auto (module natif) | À fournir seulement si l'app collecte déjà ces signaux elle-même |
 | `customerUserId` | — | Id interne (retry auto en cas d'échec) |
 | `googleAdsConsent` | — | `{ adUserData: 'granted' \| 'denied' \| 'unspecified' }` (DMA) |
 
@@ -118,22 +137,35 @@ if (granted) await Stamina.refreshAttribution();
 - **Audit production 2026-09-16** : harnais Node (React Native Android simulé) contre l'API live — 15 scénarios verts (concurrence, file corrompue, AsyncStorage en erreur, 403 HTML, requête pendante, clé invalide, zéro promesse rejetée non gérée).
 - **Hygiène** : GAID/IDFA tout-à-zéro ignorés ; ne jamais mettre de PII brute dans
   `params`/`customerUserId` (persistés localement pour le retry).
-- **WebView UA** collecté si `react-native-device-info` est présent — c'est le signal qui
-  matche l'user-agent du clic web (leçon clé du changelog AppSprint).
+- **WebView UA** collecté par le module natif — c'est le signal qui matche l'user-agent du clic web
+  (leçon clé du changelog AppSprint).
+- **Extras d'install** : `sdk_version`, `sdk_native`, `app_version`, `app_build`, `att_status` → on voit
+  depuis le dashboard quel build tourne avec le module natif.
 
-## Modules optionnels — règle Metro (leçon du 2026-09-11)
+## Module natif — structure et règle Metro
 
-Chaque module optionnel est chargé par un `require('nom-littéral')` dans son propre
-`try/catch` (`src/native.ts`). C'est la **seule** forme que Metro accepte comme dépendance
-optionnelle : un `require(variable)` ou un require passé via une fonction fait échouer le bundle
-(ou renvoie null pour tout, `react-native` compris). Ne jamais « factoriser » ces requires.
-`Stamina.getDeviceInfo().modules` indique ce qui a été résolu.
+- `expo-module.config.json` (racine) → autolinking Expo (`use_expo_modules!` / `useExpoModules()`).
+- `ios/StaminaNative.podspec` + `ios/StaminaNativeModule.swift` (frameworks WebKit, AdSupport,
+  AppTrackingTransparency, AdServices).
+- `android/build.gradle` (`expo-module-gradle-plugin`, deps `installreferrer` + `play-services-ads-identifier`)
+  + `android/src/main/java/io/getstamina/sdk/StaminaNativeModule.kt` + manifest (permissions).
+- `src/native-module.ts` : `requireOptionalNativeModule('StaminaNative')` — null sans crash si absent.
+- Les replis tiers (`src/native.ts`) sont chargés par un `require('nom-littéral')` dans leur propre
+  `try/catch` : c'est la **seule** forme que Metro accepte comme dépendance optionnelle
+  (leçon du 2026-09-11 : un `require(variable)` renvoie null pour tout, `react-native` compris).
+  Ne jamais « factoriser » ces requires. `Stamina.getDeviceInfo().modules` indique ce qui a été résolu.
 
 ## Dev
 
 ```bash
 npm install && npm run typecheck
+npm pack                     # → stamina-react-native-x.y.z.tgz à déposer dans vendor/ de l'app cliente
 ```
+
+Vérification native : app Expo jetable (`create-expo-app --template blank-typescript@sdk-54`), installer le
+`.tgz`, `npx expo prebuild`, puis `xcodebuild` (simulateur) et `./gradlew :app:compileDebugKotlin`.
+Après tout changement de version : `SDK_VERSION` dans `src/index.ts`, `nativeVersion` dans le Swift et le
+Kotlin, `version` dans `android/build.gradle` et `package.json`.
 
 ## Identité RevenueCat
 
