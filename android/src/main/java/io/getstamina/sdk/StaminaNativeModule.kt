@@ -170,6 +170,6 @@ class StaminaNativeModule : Module() {
       Build.PRODUCT.contains("sdk_gphone")
 
   companion object {
-    const val NATIVE_VERSION = "0.6.0"
+    const val NATIVE_VERSION = "0.6.1"
   }
 }

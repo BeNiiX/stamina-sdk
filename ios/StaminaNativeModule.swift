@@ -128,7 +128,7 @@ public class StaminaNativeModule: Module {
 
   // ── Helpers ───────────────────────────────────────────────────────────────
 
-  static let nativeVersion = "0.6.0"
+  static let nativeVersion = "0.6.1"
 
   private static func trackingStatus() -> String {
     switch ATTrackingManager.trackingAuthorizationStatus {

@@ -39,7 +39,7 @@ import { storageGet, storageIsPersistent, storageRemove, storageSet } from './st
 export type { CollectedDeviceInfo, TrackingStatus } from './native';
 
 /** À garder aligné sur package.json (envoyé dans extras.sdk_version de chaque install). */
-export const SDK_VERSION = '0.6.0';
+export const SDK_VERSION = '0.6.1';
 
 /**
  * Adresses de l'API d'ingestion, essayées dans l'ordre. Une adresse injoignable (erreur
@@ -651,6 +651,7 @@ class StaminaSDK {
         gaid: Platform.OS === 'android' ? adId : null,
         customer_user_id: config.customerUserId ?? null,
         extras: {
+          sdk_platform: 'react-native',
           sdk_version: SDK_VERSION,
           sdk_native: !!modules?.native,
           app_version,
@@ -740,7 +741,8 @@ class StaminaSDK {
         this.nextFlushAllowedAt = 0;
         const sent = new Set(batch.map((e) => e.id));
         await this.withQueue((q) => q.filter((e) => !sent.has(e.id))); // ne retire QUE les envoyés
-        if (queue.length > batch.length) {
+        // il en reste (suite du lot, ou événements arrivés PENDANT l'envoi) → on enchaîne sans attendre le timer
+        if ((await this.readQueue()).length > 0) {
           this.flushing = false;
           return this.flushQueue();
         }
