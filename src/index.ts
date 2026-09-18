@@ -66,6 +66,7 @@ const K = {
   attribution: '@stamina/attribution',
   pendingCustomerId: '@stamina/pending_customer_id',
   pendingAdvertisingId: '@stamina/pending_advertising_id',
+  advertisingIdSent: '@stamina/advertising_id_sent',
 } as const;
 
 const SESSION_TIMEOUT_MS = 30 * 60 * 1000; // 30 min d'arrière-plan = nouvelle session (Mixpanel/Amplitude/AppSprint)
@@ -275,15 +276,21 @@ class StaminaSDK {
     void this.registerInstallWithRetry(config, 0);
 
     // sessions auto (débouncées)
-    if (config.autoTrackSessions !== false) {
-      if (AppState?.addEventListener) {
-        this.appStateSub = AppState.addEventListener('change', (state: string) => {
-          if (state === 'active') void this.onForeground();
-          else if (state === 'background') void this.onBackground();
-        });
-      }
-      void this.onForeground();
+    // Le listener AppState sert aux sessions ET à la détection du consentement ATT : le dialogue
+    // système fait passer l'app par inactive → active, on relit le statut à ce moment-là.
+    const sessions = config.autoTrackSessions !== false;
+    if (AppState?.addEventListener) {
+      this.appStateSub = AppState.addEventListener('change', (state: string) => {
+        if (state === 'active') {
+          if (sessions) void this.onForeground();
+          void this.maybeSyncAdvertisingId();
+        } else if (state === 'background' && sessions) {
+          void this.onBackground();
+        }
+      });
     }
+    if (sessions) void this.onForeground();
+    void this.maybeSyncAdvertisingId();
 
     // identité client en attente (échec précédent) → retry
     const pendingCustomer = await storageGet(K.pendingCustomerId);
@@ -427,10 +434,41 @@ class StaminaSDK {
         device_user_id: await this.getDeviceUserId(),
         advertising_id: advertisingId,
       });
-      if (res.ok) await storageRemove(K.pendingAdvertisingId);
-      else await storageSet(K.pendingAdvertisingId, advertisingId);
+      if (res.ok) {
+        await storageSet(K.advertisingIdSent, advertisingId);
+        await storageRemove(K.pendingAdvertisingId);
+      } else {
+        await storageSet(K.pendingAdvertisingId, advertisingId);
+      }
     } catch {
       await storageSet(K.pendingAdvertisingId, advertisingId);
+    }
+  }
+
+  private adIdSyncing = false;
+
+  /**
+   * Zéro branchement côté app : quel que soit le code qui affiche le prompt ATT (l'app,
+   * expo-tracking-transparency, AppsFlyer…), le SDK relit le statut au retour au premier plan
+   * et, s'il est autorisé, rattache l'IDFA (iOS) / le GAID (Android) à l'install — une fois,
+   * et à nouveau seulement si l'identifiant change (réinitialisation par l'utilisateur).
+   * Ne fait rien tant que l'install n'est pas enregistré (l'identifiant part alors avec lui).
+   */
+  private async maybeSyncAdvertisingId(): Promise<string | null> {
+    if (!this.configured || this.disabled || this.lastConfig?.advertisingId || this.adIdSyncing) return null;
+    if (Platform.OS === 'ios' && getTrackingStatus() !== 'authorized') return null;
+    this.adIdSyncing = true;
+    try {
+      if ((await storageGet(K.installSent)) !== '1') return null;
+      const id = await getAdvertisingId();
+      if (!id) return null;
+      if ((await storageGet(K.advertisingIdSent)) === id) return id;
+      await this.sendAdvertisingId(id);
+      return id;
+    } catch {
+      return null;
+    } finally {
+      this.adIdSyncing = false;
     }
   }
 
@@ -485,21 +523,17 @@ class StaminaSDK {
    */
   async requestTrackingAuthorization(): Promise<boolean> {
     const status = await requestTrackingAuthorization();
-    if (status === 'authorized') void this.syncAdvertisingId();
+    if (status === 'authorized') void this.maybeSyncAdvertisingId();
     return status === 'authorized';
   }
 
   /**
-   * Pour les apps qui affichent elles-mêmes le prompt ATT : à appeler une fois l'utilisateur
-   * passé par le prompt. Si le suivi est autorisé, lit l'IDFA (iOS) / le GAID (Android) et le
-   * rattache à l'install (parti avant le prompt, donc sans identifiant). Aucun prompt, aucun
-   * effet si refusé ou indisponible. Renvoie l'identifiant transmis, sinon null.
+   * Facultatif : force la relecture de l'IDFA/GAID tout de suite (le SDK le fait déjà seul au
+   * retour au premier plan après le prompt ATT, quel que soit le code qui l'affiche). Aucun
+   * prompt. Renvoie l'identifiant rattaché à l'install, sinon null.
    */
   async syncAdvertisingId(): Promise<string | null> {
-    if (!this.configured || this.disabled || this.lastConfig?.advertisingId) return null;
-    const id = await getAdvertisingId();
-    if (id) await this.sendAdvertisingId(id);
-    return id;
+    return this.maybeSyncAdvertisingId();
   }
 
   /** Statut ATT courant (iOS) — « authorized » sur Android. */
@@ -627,6 +661,8 @@ class StaminaSDK {
       });
       if (res.ok) {
         await storageSet(K.installSent, '1');
+        if (adId) await storageSet(K.advertisingIdSent, adId);
+        else void this.maybeSyncAdvertisingId();
         return;
       }
       if (await this.handleAuthFailure(res)) return;

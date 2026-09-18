@@ -101,9 +101,9 @@ if (granted) await Stamina.refreshAttribution();
 | `sendTestEvent()` | Vérification de connectivité (marche même SDK désactivé) |
 | `getAttribution()` / `refreshAttribution()` | Attribution résolue de l'install (cache / refetch) |
 | `setCustomerUserId(id)` | Lie ton id interne (opaque/hashé — jamais de PII brute) ; le revenu RevenueCat porté par cet id est aussi rattaché |
-| `requestTrackingAuthorization()` | Prompt ATT iOS (true sur Android). Si accepté, l'IDFA est lu et rattaché à l'install (`/v1/sdk/identify`) |
+| `requestTrackingAuthorization()` | Prompt ATT iOS (true sur Android) — facultatif : si l'app affiche déjà son prompt (ou AppsFlyer, expo-tracking-transparency…), **rien à brancher** : le SDK relit le statut au retour au premier plan et rattache l'IDFA à l'install dès qu'il est autorisé, une seule fois |
 | `getTrackingStatus()` | `authorized` / `denied` / `restricted` / `not_determined` / `unavailable` |
-| `syncAdvertisingId()` | Pour les apps qui affichent elles-mêmes le prompt ATT : après le prompt, lit l'IDFA/GAID si autorisé et le rattache à l'install (aucun prompt) |
+| `syncAdvertisingId()` | Facultatif : force la relecture immédiate de l'IDFA/GAID (le SDK le fait déjà seul au retour au premier plan) |
 | `flush()` | Vide la queue immédiatement |
 | `clearData()` | Reset complet (kill-switch inclus) |
 | `isInitialized()` / `isSdkDisabled()` | État |
@@ -142,6 +142,11 @@ if (granted) await Stamina.refreshAttribution();
   (leçon clé du changelog AppSprint).
 - **Extras d'install** : `sdk_version`, `sdk_native`, `app_version`, `app_build`, `att_status` → on voit
   depuis le dashboard quel build tourne avec le module natif.
+- **IDFA/GAID sans branchement** : le GAID part avec l'install ; l'IDFA (jamais disponible au premier
+  lancement, le prompt ATT vient après) est rattaché à l'install au retour au premier plan qui suit le
+  consentement, quel que soit le code qui a affiché le prompt. Une fois, puis seulement si l'identifiant
+  change. Harnais Node `scratchpad/harness/run.js` (mocks react-native + expo-modules-core + API locale) :
+  iOS 1 identify après ATT, 0 renvoi ; Android 0 identify (GAID déjà dans l'install).
 
 ## Module natif — structure et règle Metro
 
