@@ -485,11 +485,21 @@ class StaminaSDK {
    */
   async requestTrackingAuthorization(): Promise<boolean> {
     const status = await requestTrackingAuthorization();
-    if (status === 'authorized' && Platform.OS === 'ios' && !this.lastConfig?.advertisingId) {
-      const id = await getAdvertisingId();
-      if (id) void this.sendAdvertisingId(id);
-    }
+    if (status === 'authorized') void this.syncAdvertisingId();
     return status === 'authorized';
+  }
+
+  /**
+   * Pour les apps qui affichent elles-mêmes le prompt ATT : à appeler une fois l'utilisateur
+   * passé par le prompt. Si le suivi est autorisé, lit l'IDFA (iOS) / le GAID (Android) et le
+   * rattache à l'install (parti avant le prompt, donc sans identifiant). Aucun prompt, aucun
+   * effet si refusé ou indisponible. Renvoie l'identifiant transmis, sinon null.
+   */
+  async syncAdvertisingId(): Promise<string | null> {
+    if (!this.configured || this.disabled || this.lastConfig?.advertisingId) return null;
+    const id = await getAdvertisingId();
+    if (id) await this.sendAdvertisingId(id);
+    return id;
   }
 
   /** Statut ATT courant (iOS) — « authorized » sur Android. */

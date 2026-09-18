@@ -103,6 +103,7 @@ if (granted) await Stamina.refreshAttribution();
 | `setCustomerUserId(id)` | Lie ton id interne (opaque/hashé — jamais de PII brute) ; le revenu RevenueCat porté par cet id est aussi rattaché |
 | `requestTrackingAuthorization()` | Prompt ATT iOS (true sur Android). Si accepté, l'IDFA est lu et rattaché à l'install (`/v1/sdk/identify`) |
 | `getTrackingStatus()` | `authorized` / `denied` / `restricted` / `not_determined` / `unavailable` |
+| `syncAdvertisingId()` | Pour les apps qui affichent elles-mêmes le prompt ATT : après le prompt, lit l'IDFA/GAID si autorisé et le rattache à l'install (aucun prompt) |
 | `flush()` | Vide la queue immédiatement |
 | `clearData()` | Reset complet (kill-switch inclus) |
 | `isInitialized()` / `isSdkDisabled()` | État |
