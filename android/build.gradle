@@ -7,13 +7,13 @@ plugins {
 }
 
 group = 'io.getstamina'
-version = '0.6.1'
+version = '0.7.0'
 
 android {
   namespace "io.getstamina.sdk"
   defaultConfig {
     versionCode 1
-    versionName "0.6.1"
+    versionName "0.7.0"
   }
   lintOptions {
     abortOnError false

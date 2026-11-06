@@ -1,6 +1,6 @@
 {
   "name": "stamina-react-native",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "STAMINA attribution SDK for React Native / Expo apps — native module included (AdServices, IDFA/GAID, IDFV, Install Referrer, WebView UA)",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -25,7 +25,8 @@
     "expo",
     "stamina"
   ],
-  "license": "UNLICENSED",
+  "license": "MIT",
+  "homepage": "https://getstamina.io",
   "devDependencies": {
     "typescript": "^5.6.0"
   },

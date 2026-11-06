@@ -23,6 +23,8 @@ export type NativeDeviceInfo = {
   app_build?: string;
   bundle_id?: string;
   is_simulator?: boolean;
+  /** production, testflight, debug ou simulator */
+  environment?: string;
 };
 
 export type NativeInstallReferrer = {

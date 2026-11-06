@@ -40,7 +40,8 @@ public class StaminaNativeModule: Module {
         "device_brand": "Apple",
         "locale": Locale.preferredLanguages.first ?? Locale.current.identifier,
         "timezone": TimeZone.current.identifier,
-        "is_simulator": StaminaNativeModule.isSimulator
+        "is_simulator": StaminaNativeModule.isSimulator,
+        "environment": StaminaNativeModule.buildEnvironment
       ]
       if let v = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String { info["app_version"] = v }
       if let b = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String { info["app_build"] = b }
@@ -128,7 +129,7 @@ public class StaminaNativeModule: Module {
 
   // ── Helpers ───────────────────────────────────────────────────────────────
 
-  static let nativeVersion = "0.6.1"
+  static let nativeVersion = "0.7.0"
 
   private static func trackingStatus() -> String {
     switch ATTrackingManager.trackingAuthorizationStatus {
@@ -153,6 +154,15 @@ public class StaminaNativeModule: Module {
       guard let value = element.value as? Int8, value != 0 else { return identifier }
       return identifier + String(UnicodeScalar(UInt8(value)))
     }
+  }()
+
+  /// Origine du build, comme StaminaKit : un build App Store ou TestFlight n'embarque pas de profil
+  /// de provisionnement, TestFlight se reconnaît à son reçu sandbox.
+  static let buildEnvironment: String = {
+    if StaminaNativeModule.isSimulator { return "simulator" }
+    if Bundle.main.path(forResource: "embedded", ofType: "mobileprovision") != nil { return "debug" }
+    if Bundle.main.appStoreReceiptURL?.lastPathComponent == "sandboxReceipt" { return "testflight" }
+    return "production"
   }()
 
   static let isSimulator: Bool = {

@@ -10,6 +10,7 @@
 package io.getstamina.sdk
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
@@ -60,6 +61,7 @@ class StaminaNativeModule : Module() {
         "app_build" to versionCode?.toString(),
         "bundle_id" to context.packageName,
         "is_simulator" to isEmulator(),
+        "environment" to buildEnvironment(),
       )
     }
 
@@ -160,6 +162,13 @@ class StaminaNativeModule : Module() {
     Function("storageRemove") { key: String -> store.edit().remove(key).apply() }
   }
 
+  /** Les pistes de test du Play Store sont des builds release : indiscernables de la production. */
+  private fun buildEnvironment(): String = when {
+    isEmulator() -> "simulator"
+    context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 -> "debug"
+    else -> "production"
+  }
+
   private fun isEmulator(): Boolean =
     Build.FINGERPRINT.startsWith("generic") ||
       Build.FINGERPRINT.contains("emulator") ||
@@ -170,6 +179,6 @@ class StaminaNativeModule : Module() {
       Build.PRODUCT.contains("sdk_gphone")
 
   companion object {
-    const val NATIVE_VERSION = "0.6.1"
+    const val NATIVE_VERSION = "0.7.0"
   }
 }

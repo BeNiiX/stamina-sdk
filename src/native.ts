@@ -235,7 +235,7 @@ export async function getAdvertisingId(timeoutMs = 3000): Promise<string | null>
 
 // ── Signaux d'attribution ─────────────────────────────────────────────────────
 
-/** WebView UA — leçon AppSprint : c'est LE signal qui matche l'UA du clic web. */
+/** WebView UA : c'est LE signal qui matche l'UA du clic web. */
 async function getWebViewUserAgent(timeoutMs = 4000): Promise<string | null> {
   if (Native) {
     const ua = await withTimeout(() => Native.getWebViewUserAgent(), timeoutMs, null);
@@ -302,11 +302,21 @@ export type CollectedDeviceInfo = {
   webview_user_agent: string | null;
   app_version: string | null;
   app_build: string | null;
+  /** origine du build : production, testflight, debug, simulator — le dashboard ne compte que la production */
+  environment: string | null;
   /** statut ATT au moment de la collecte (iOS) */
   att_status: TrackingStatus;
   /** modules détectés — `native: true` attendu en prod ; sinon build sans prebuild ou Expo Go */
   modules?: typeof resolvedModules;
 };
+
+declare const __DEV__: boolean | undefined;
+
+/** Le natif voit la signature du build ; `__DEV__` couvre Metro et Expo Go, sans module natif. */
+function buildEnvironment(native: string | null): string | null {
+  const dev = typeof __DEV__ !== 'undefined' && __DEV__;
+  return dev && native !== 'simulator' ? 'debug' : native;
+}
 
 export async function collectDeviceInfo(): Promise<CollectedDeviceInfo> {
   const native = Native ? safe(() => Native.getDeviceInfo(), null) : null;
@@ -331,6 +341,7 @@ export async function collectDeviceInfo(): Promise<CollectedDeviceInfo> {
     webview_user_agent: await getWebViewUserAgent(),
     app_version: nonEmpty(native?.app_version),
     app_build: nonEmpty(native?.app_build),
+    environment: buildEnvironment(nonEmpty(native?.environment)),
     att_status: getTrackingStatus(),
     modules: resolvedModules,
   };

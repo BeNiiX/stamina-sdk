@@ -13,7 +13,7 @@
  *   l'attribut abonné `stamina_device_user_id` est posé : le serveur lie le revenu via
  *   app_user_id, original_app_user_id, aliases[] ou cet attribut.
  *
- * Durcissements (leçons du changelog AppSprint) :
+ * Durcissements :
  *   - sessions : session_start (numérotée) au 1er plan après ≥ 30 min d'inactivité,
  *     session_end (durée) au passage en arrière-plan — base de la rétention
  *   - install registration avec retry/backoff, flush périodique de la queue
@@ -39,7 +39,7 @@ import { storageGet, storageIsPersistent, storageRemove, storageSet } from './st
 export type { CollectedDeviceInfo, TrackingStatus } from './native';
 
 /** À garder aligné sur package.json (envoyé dans extras.sdk_version de chaque install). */
-export const SDK_VERSION = '0.6.1';
+export const SDK_VERSION = '0.7.0';
 
 /**
  * Adresses de l'API d'ingestion, essayées dans l'ordre. Une adresse injoignable (erreur
@@ -69,7 +69,7 @@ const K = {
   advertisingIdSent: '@stamina/advertising_id_sent',
 } as const;
 
-const SESSION_TIMEOUT_MS = 30 * 60 * 1000; // 30 min d'arrière-plan = nouvelle session (Mixpanel/Amplitude/AppSprint)
+const SESSION_TIMEOUT_MS = 30 * 60 * 1000; // 30 min d'arrière-plan = nouvelle session (comme Mixpanel / Amplitude)
 const FLUSH_INTERVAL_MS = 20 * 1000;
 const INSTALL_RETRY_DELAYS_MS = [30_000, 120_000, 600_000]; // 30s, 2min, 10min
 const MAX_QUEUE = 500;
@@ -152,7 +152,7 @@ export type AttributionResult = {
   matchedAt?: string | null;
 };
 
-/** Taxonomy standard (alignée AppSprint) — tout le reste part en custom. */
+/** Taxonomy standard — tout le reste part en custom. */
 const STANDARD_EVENTS = new Set([
   'session_start', 'session_end', 'onboarding', 'login', 'sign_up', 'register', 'purchase', 'subscribe',
   'start_trial', 'add_payment_info', 'add_to_cart', 'add_to_wishlist',
@@ -632,7 +632,7 @@ class StaminaSDK {
     if (this.disabled) return;
     try {
       if ((await storageGet(K.installSent)) === '1') return;
-      const { modules, app_version, app_build, att_status, ...info } = await collectDeviceInfo();
+      const { modules, app_version, app_build, environment, att_status, ...info } = await collectDeviceInfo();
       const referrer = config.installReferrer ?? (await getInstallReferrer());
       // IDFA/GAID : fourni par l'app, sinon lu par le module natif (IDFA seulement si ATT déjà accordé)
       const adId =
@@ -656,6 +656,7 @@ class StaminaSDK {
           sdk_native: !!modules?.native,
           app_version,
           app_build,
+          environment,
           att_status,
           ...(config.googleAdsConsent ? { google_ads_consent: config.googleAdsConsent } : {}),
         },
@@ -763,7 +764,7 @@ class StaminaSDK {
   }
 
   /**
-   * Clé rejetée par NOTRE API → kill-switch persistant (leçon AppSprint).
+   * Clé rejetée par NOTRE API → kill-switch persistant.
    * Seule une réponse 401/403 JSON `{ error: … }` émise par le Worker compte : un 403 HTML
    * (challenge Cloudflare, proxy d'entreprise, portail captif) est une panne transitoire → backoff.
    */

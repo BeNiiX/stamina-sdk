@@ -1,8 +1,7 @@
 # stamina-react-native
 
 📱 SDK d'attribution STAMINA pour React Native / Expo.
-Fait partie du workspace [STAMINA](../README.md) · spec : `docs/03-SPEC-TECHNIQUE.md` §4 ·
-gap analysis vs AppSprint : `docs/06-SDK-GAP-ANALYSIS.md`.
+Attribution web-to-app, sessions et revenu par source d'acquisition : [getstamina.io](https://getstamina.io).
 
 ## Installation
 
@@ -122,7 +121,7 @@ if (granted) await Stamina.refreshAttribution();
 | `customerUserId` | — | Id interne (retry auto en cas d'échec) |
 | `googleAdsConsent` | — | `{ adUserData: 'granted' \| 'denied' \| 'unspecified' }` (DMA) |
 
-## Comportements de fiabilité (leçons AppSprint)
+## Comportements de fiabilité
 
 - **Sessions numérotées, timeout 30 min** (mesuré depuis la dernière mise en arrière-plan, pas depuis le début de session) → rétention D1/D7/D30 fiable, « achat à la Nᵉ session », durée moyenne de session.
   `session_end` est ré-émis à chaque arrière-plan avec la durée cumulée : prendre `max(duration_s)` par `session_id`. Pas de `session_end` si l'app est tuée (la durée reste inconnue, la session compte quand même).
@@ -139,9 +138,11 @@ if (granted) await Stamina.refreshAttribution();
 - **Hygiène** : GAID/IDFA tout-à-zéro ignorés ; ne jamais mettre de PII brute dans
   `params`/`customerUserId` (persistés localement pour le retry).
 - **WebView UA** collecté par le module natif — c'est le signal qui matche l'user-agent du clic web
-  (leçon clé du changelog AppSprint).
+  (leçon clé).
 - **Extras d'install** : `sdk_version`, `sdk_native`, `app_version`, `app_build`, `att_status` → on voit
   depuis le dashboard quel build tourne avec le module natif.
+- **Environnement du build** : `extras.environment` vaut `production`, `testflight`, `debug` ou `simulator` ; le
+  dashboard ne compte que la production. Les pistes de test du Play Store comptent comme production.
 - **IDFA/GAID sans branchement** : le GAID part avec l'install ; l'IDFA (jamais disponible au premier
   lancement, le prompt ATT vient après) est rattaché à l'install au retour au premier plan qui suit le
   consentement, quel que soit le code qui a affiché le prompt. Une fois, puis seulement si l'identifiant
@@ -165,7 +166,7 @@ if (granted) await Stamina.refreshAttribution();
 
 ```bash
 npm install && npm run typecheck
-npm pack                     # → stamina-react-native-x.y.z.tgz à déposer dans vendor/ de l'app cliente
+npm pack                     # → stamina-react-native-x.y.z.tgz pour tester dans une app cliente
 ```
 
 Vérification native : app Expo jetable (`create-expo-app --template blank-typescript@sdk-54`), installer le
