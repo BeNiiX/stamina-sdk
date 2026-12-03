@@ -29,6 +29,7 @@ import {
   getTrackingStatus,
   getVendorId,
   Platform,
+  readEnvironment,
   requestTrackingAuthorization,
   resolvedModules,
   type CollectedDeviceInfo,
@@ -37,6 +38,7 @@ import {
 import { storageGet, storageIsPersistent, storageRemove, storageSet } from './storage';
 
 export type { CollectedDeviceInfo, TrackingStatus } from './native';
+export { normalizeEnvironment, resolveEnvironment, type EnvironmentInput } from './native';
 
 /** À garder aligné sur package.json (envoyé dans extras.sdk_version de chaque install). */
 export const SDK_VERSION = '0.7.0';
@@ -132,6 +134,20 @@ export type StaminaConfig = {
    *    (durée cumulée) est émis : prendre le max(duration_s) par session_id.
    */
   autoTrackSessions?: boolean;
+  /**
+   * Environnement du build : `production`, `testflight`, `debug`, `simulator`, ou un jeton libre
+   * (`staging`, `internal`, `qa`… : minuscules, chiffres, `_` et `-`, 32 caractères au plus). Seule
+   * la `production` compte dans les chiffres. C'est ici que l'app branche sa propre variable :
+   *
+   *   Stamina.configure({ apiKey, environment: process.env.EXPO_PUBLIC_APP_ENV });
+   *
+   * Priorité : cette option > réglage de build natif (Info.plist `StaminaEnvironment`, meta-data
+   * Android `io.getstamina.environment`) > détection automatique. Normalisée (espaces, casse ;
+   * `prod` → `production`, `dev` / `development` → `debug`). Une valeur hors format est ignorée
+   * avec un avertissement ; absente, vide ou non résolue (`$(…)`, `${…}`), elle est ignorée sans
+   * avertissement. `production` est ignoré (avertissement) dans un build détecté `debug` ou `simulator`.
+   */
+  environment?: string | null;
   /** Consent Google Ads (DMA). Transmis avec l'install. */
   googleAdsConsent?: GoogleAdsConsent;
 };
@@ -219,6 +235,8 @@ class StaminaSDK {
   private flushTimer: ReturnType<typeof setInterval> | null = null;
   private appStateSub: { remove?: () => void } | null = null;
   private lastConfig: StaminaConfig | null = null;
+  /** Environnement du build (spec §13) : recalculé à chaque configure(), jamais persisté. */
+  private environment: string | null = null;
   /** Verrou de la file : toutes les lectures-écritures de la queue sont sérialisées (pas d'event perdu). */
   private queueLock: Promise<void> = Promise.resolve();
   /** Verrou des sessions : deux passages au 1er plan concurrents (double configure, hot reload) ne créent qu'une session. */
@@ -247,6 +265,7 @@ class StaminaSDK {
     this.flushTimer = null;
     this.apiKey = config.apiKey.trim();
     this.lastConfig = config;
+    this.environment = readEnvironment(config.environment, (message) => console.warn(message));
     if (!resolvedModules.native && Platform.OS !== 'web') {
       // Expo Go, ou build fait sans prebuild après l'ajout du paquet : les signaux natifs
       // (AdServices, IDFA/GAID, IDFV, Install Referrer, UA WebView) manquent → attribution dégradée.
@@ -415,10 +434,10 @@ class StaminaSDK {
   async setCustomerUserId(customerUserId: string): Promise<void> {
     if (!customerUserId || this.disabled) return;
     try {
-      const res = await this.post('/v1/sdk/identify', {
+      const res = await this.post('/v1/sdk/identify', this.withEnvironment({
         device_user_id: await this.getDeviceUserId(),
         customer_user_id: customerUserId,
-      });
+      }));
       if (res.ok) await storageRemove(K.pendingCustomerId);
       else await storageSet(K.pendingCustomerId, customerUserId);
     } catch {
@@ -430,10 +449,10 @@ class StaminaSDK {
   private async sendAdvertisingId(advertisingId: string): Promise<void> {
     if (!advertisingId || ZERO_ID_RE.test(advertisingId) || this.disabled) return;
     try {
-      const res = await this.post('/v1/sdk/identify', {
+      const res = await this.post('/v1/sdk/identify', this.withEnvironment({
         device_user_id: await this.getDeviceUserId(),
         advertising_id: advertisingId,
-      });
+      }));
       if (res.ok) {
         await storageSet(K.advertisingIdSent, advertisingId);
         await storageRemove(K.pendingAdvertisingId);
@@ -566,9 +585,9 @@ class StaminaSDK {
     return this.disabled;
   }
 
-  /** Diagnostic : signaux device collectés (selon modules présents). */
+  /** Diagnostic : signaux device collectés (selon modules présents), `environment` résolu compris. */
   async getDeviceInfo(): Promise<CollectedDeviceInfo> {
-    return collectDeviceInfo();
+    return collectDeviceInfo(this.lastConfig?.environment);
   }
 
   /** Coupe timers et listeners (tests / hot reload). */
@@ -632,7 +651,7 @@ class StaminaSDK {
     if (this.disabled) return;
     try {
       if ((await storageGet(K.installSent)) === '1') return;
-      const { modules, app_version, app_build, environment, att_status, ...info } = await collectDeviceInfo();
+      const { modules, app_version, app_build, environment: _env, att_status, ...info } = await collectDeviceInfo();
       const referrer = config.installReferrer ?? (await getInstallReferrer());
       // IDFA/GAID : fourni par l'app, sinon lu par le module natif (IDFA seulement si ATT déjà accordé)
       const adId =
@@ -656,7 +675,7 @@ class StaminaSDK {
           sdk_native: !!modules?.native,
           app_version,
           app_build,
-          environment,
+          environment: this.environment,
           att_status,
           ...(config.googleAdsConsent ? { google_ads_consent: config.googleAdsConsent } : {}),
         },
@@ -733,10 +752,10 @@ class StaminaSDK {
       const queue = await this.readQueue();
       if (queue.length === 0) return;
       const batch = queue.slice(0, BATCH_SIZE);
-      const res = await this.post('/v1/sdk/events', {
+      const res = await this.post('/v1/sdk/events', this.withEnvironment({
         device_user_id: await this.getDeviceUserId(),
         events: batch,
-      });
+      }));
       if (res.ok) {
         this.flushFailCount = 0;
         this.nextFlushAllowedAt = 0;
@@ -808,6 +827,14 @@ class StaminaSDK {
       }
     }
     throw lastError instanceof Error ? lastError : new Error(String(lastError));
+  }
+
+  /**
+   * `environment` au premier niveau du corps des lots d'événements et des identify (spec §13).
+   * Omis quand il est inconnu (sans module natif, hors `__DEV__`) : le serveur ne reclasse rien.
+   */
+  private withEnvironment<T extends Record<string, unknown>>(body: T): T & { environment?: string } {
+    return this.environment ? { ...body, environment: this.environment } : body;
   }
 
   private post(path: string, body: unknown): Promise<Response> {

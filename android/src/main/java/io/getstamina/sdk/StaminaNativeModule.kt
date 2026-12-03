@@ -62,6 +62,7 @@ class StaminaNativeModule : Module() {
         "bundle_id" to context.packageName,
         "is_simulator" to isEmulator(),
         "environment" to buildEnvironment(),
+        "environment_build" to buildSettingEnvironment(),
       )
     }
 
@@ -162,7 +163,26 @@ class StaminaNativeModule : Module() {
     Function("storageRemove") { key: String -> store.edit().remove(key).apply() }
   }
 
-  /** Les pistes de test du Play Store sont des builds release : indiscernables de la production. */
+  /**
+   * Réglage de build (spec §13), renvoyé brut : le JS normalise et applique le garde-fou.
+   * `<meta-data android:name="io.getstamina.environment" android:value="${staminaEnvironment}" />`,
+   * alimentée par `manifestPlaceholders` (par buildType ou flavor). Seul moyen de sortir une piste
+   * de test du Play Store des chiffres.
+   */
+  private fun buildSettingEnvironment(): String? = try {
+    context.packageManager
+      .getApplicationInfo(context.packageName, PackageManager.GET_META_DATA)
+      .metaData
+      ?.get(ENVIRONMENT_META_DATA)
+      ?.toString()
+  } catch (e: Throwable) {
+    null
+  }
+
+  /**
+   * Détection automatique (niveau 3). Les pistes de test du Play Store sont des builds release :
+   * indiscernables de la production sans le réglage de build ci-dessus.
+   */
   private fun buildEnvironment(): String = when {
     isEmulator() -> "simulator"
     context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 -> "debug"
@@ -180,5 +200,6 @@ class StaminaNativeModule : Module() {
 
   companion object {
     const val NATIVE_VERSION = "0.7.0"
+    const val ENVIRONMENT_META_DATA = "io.getstamina.environment"
   }
 }

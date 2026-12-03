@@ -302,7 +302,7 @@ export type CollectedDeviceInfo = {
   webview_user_agent: string | null;
   app_version: string | null;
   app_build: string | null;
-  /** origine du build : production, testflight, debug, simulator — le dashboard ne compte que la production */
+  /** environnement résolu (spec §13) : production, testflight, debug, simulator ou un jeton libre (staging…) — seule la production compte */
   environment: string | null;
   /** statut ATT au moment de la collecte (iOS) */
   att_status: TrackingStatus;
@@ -318,7 +318,86 @@ function buildEnvironment(native: string | null): string | null {
   return dev && native !== 'simulator' ? 'debug' : native;
 }
 
-export async function collectDeviceInfo(): Promise<CollectedDeviceInfo> {
+// ── Environnement du build (spec §13) ─────────────────────────────────────────
+
+const ENVIRONMENT_RE = /^[a-z0-9_-]{1,32}$/;
+const ENVIRONMENT_ALIASES: Record<string, string> = { prod: 'production', dev: 'debug', development: 'debug' };
+
+export type EnvironmentInput = {
+  /** Niveau 1 : `configure({ environment })`. */
+  explicit?: unknown;
+  /** Niveau 2 : réglage de build lu par le natif (Info.plist `StaminaEnvironment`, meta-data `io.getstamina.environment`). */
+  build?: unknown;
+  /** Niveau 3 : détection automatique (`production`, `testflight`, `debug`, `simulator`, ou null). */
+  detected: string | null;
+};
+
+/**
+ * Normalise une valeur des niveaux 1 et 2 : espaces retirés, minuscules, alias (`prod`, `dev`,
+ * `development`). Renvoie null avec un `warn` pour une valeur hors format `^[a-z0-9_-]{1,32}$`.
+ * Renvoie null sans avertissement pour une valeur absente (undefined / null), vide, ou une
+ * variable de build non résolue (`$(…)`, `${…}`) : cas normal d'un Release qui ne règle rien.
+ */
+export function normalizeEnvironment(
+  raw: unknown,
+  origin = 'environment',
+  warn: (message: string) => void = () => undefined,
+): string | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'string') {
+    warn(`[STAMINA] ${origin} : valeur non textuelle — ignorée.`);
+    return null;
+  }
+  const value = raw.trim().toLowerCase();
+  if (!value || value.includes('$(') || value.includes('${')) return null;
+  const aliased = ENVIRONMENT_ALIASES[value] ?? value;
+  if (!ENVIRONMENT_RE.test(aliased)) {
+    warn(`[STAMINA] ${origin} : « ${raw} » hors format (a-z, 0-9, _ et -, 32 caractères au plus) — ignorée.`);
+    return null;
+  }
+  return aliased;
+}
+
+/**
+ * Environnement du build, par priorité décroissante : explicite > réglage de build > détection.
+ * Garde-fou : un `production` explicite ou de build est ignoré quand la détection dit `debug` ou
+ * `simulator` (un build de développement ne peut pas se déclarer en production). Fonction pure.
+ */
+export function resolveEnvironment(input: EnvironmentInput, warn: (message: string) => void = () => undefined): string | null {
+  const detected = input.detected ?? null;
+  const devBuild = detected === 'debug' || detected === 'simulator';
+  const levels: [string, unknown][] = [
+    ['configure({ environment })', input.explicit],
+    ['réglage de build (StaminaEnvironment / io.getstamina.environment)', input.build],
+  ];
+  for (const [origin, raw] of levels) {
+    const value = normalizeEnvironment(raw, origin, warn);
+    if (!value) continue;
+    if (value === 'production' && devBuild) {
+      warn(`[STAMINA] ${origin} : « production » ignoré, ce build est détecté « ${detected} ».`);
+      continue;
+    }
+    return value;
+  }
+  return detected;
+}
+
+/** Niveaux 2 et 3 tels que le module natif les voit (null sans module natif, hors `__DEV__`). */
+function nativeEnvironment(native: { environment?: string; environment_build?: unknown } | null): Omit<EnvironmentInput, 'explicit'> {
+  return { build: native?.environment_build, detected: buildEnvironment(nonEmpty(native?.environment)) };
+}
+
+/**
+ * Environnement résolu pour ce build (spec §13). `explicit` est l'option `environment` de
+ * `configure()`. Synchrone : à recalculer à chaque `configure()`, jamais persisté.
+ */
+export function readEnvironment(explicit?: unknown, warn?: (message: string) => void): string | null {
+  const native = Native ? safe(() => Native.getDeviceInfo(), null) : null;
+  return resolveEnvironment({ explicit, ...nativeEnvironment(native) }, warn);
+}
+
+/** `explicitEnvironment` : l'option `environment` de `configure()`, pour que le diagnostic montre la valeur résolue. */
+export async function collectDeviceInfo(explicitEnvironment?: unknown): Promise<CollectedDeviceInfo> {
   const native = Native ? safe(() => Native.getDeviceInfo(), null) : null;
   const screen = safe(() => Dimensions?.get?.('screen'), null);
   const locales = safe(() => ExpoLocalization?.getLocales?.(), null);
@@ -341,7 +420,7 @@ export async function collectDeviceInfo(): Promise<CollectedDeviceInfo> {
     webview_user_agent: await getWebViewUserAgent(),
     app_version: nonEmpty(native?.app_version),
     app_build: nonEmpty(native?.app_build),
-    environment: buildEnvironment(nonEmpty(native?.environment)),
+    environment: resolveEnvironment({ explicit: explicitEnvironment, ...nativeEnvironment(native) }),
     att_status: getTrackingStatus(),
     modules: resolvedModules,
   };

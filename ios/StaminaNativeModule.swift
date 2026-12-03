@@ -46,6 +46,9 @@ public class StaminaNativeModule: Module {
       if let v = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String { info["app_version"] = v }
       if let b = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String { info["app_build"] = b }
       if let id = bundle.bundleIdentifier { info["bundle_id"] = id }
+      // Réglage de build (spec §13), renvoyé brut : le JS normalise et applique le garde-fou.
+      // Info.plist : <key>StaminaEnvironment</key><string>$(STAMINA_ENVIRONMENT)</string>, réglage xcconfig par configuration.
+      if let env = bundle.object(forInfoDictionaryKey: "StaminaEnvironment") as? String { info["environment_build"] = env }
       return info
     }
 
@@ -156,6 +159,7 @@ public class StaminaNativeModule: Module {
     }
   }()
 
+  /// Détection automatique (niveau 3 de la spec §13 ; le réglage de build `StaminaEnvironment` passe avant, côté JS).
   /// Origine du build, comme StaminaKit : un build App Store ou TestFlight n'embarque pas de profil
   /// de provisionnement, TestFlight se reconnaît à son reçu sandbox.
   static let buildEnvironment: String = {

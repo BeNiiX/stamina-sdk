@@ -23,8 +23,13 @@ export type NativeDeviceInfo = {
   app_build?: string;
   bundle_id?: string;
   is_simulator?: boolean;
-  /** production, testflight, debug ou simulator */
+  /** détection automatique : production, testflight, debug ou simulator */
   environment?: string;
+  /**
+   * Réglage de build brut, non normalisé : iOS clé `StaminaEnvironment` de l'Info.plist, Android
+   * meta-data `io.getstamina.environment`. Absent si le réglage n'est pas posé (ou natif < 0.7.0).
+   */
+  environment_build?: string | null;
 };
 
 export type NativeInstallReferrer = {

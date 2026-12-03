@@ -119,7 +119,84 @@ if (granted) await Stamina.refreshAttribution();
 | `advertisingId` | auto (module natif) | IDFA/GAID si l'app le lit déjà elle-même (les valeurs tout-à-zéro sont ignorées) |
 | `installReferrer` / `adservicesToken` / `webviewUserAgent` | auto (module natif) | À fournir seulement si l'app collecte déjà ces signaux elle-même |
 | `customerUserId` | — | Id interne (retry auto en cas d'échec) |
+| `environment` | auto | Environnement du build (`process.env.EXPO_PUBLIC_APP_ENV`…) : voir [Environnement](#environnement). Seule la `production` compte dans les chiffres |
 | `googleAdsConsent` | — | `{ adUserData: 'granted' \| 'denied' \| 'unspecified' }` (DMA) |
+
+## Environnement
+
+Les builds de test (dev, simulateur, TestFlight, recette) ne doivent pas compter dans les chiffres : le serveur ne
+compte que `production`. Le SDK résout l'environnement à chaque `configure()` et l'envoie avec l'install
+(`extras.environment`), chaque lot d'événements et chaque `identify` (`environment`). Trois niveaux, par priorité :
+
+**1. Explicite** : branche la variable d'environnement de ton app.
+
+```ts
+await Stamina.configure({
+  apiKey: Platform.select({ ios: 'stam_ios_live_…', android: 'stam_android_live_…' })!,
+  environment: process.env.EXPO_PUBLIC_APP_ENV, // 'production', 'staging', 'preview'… (undefined → niveaux suivants)
+});
+```
+
+**2. Réglage de build natif**, sans toucher au JS. Avec Expo, l'option `environment` du plugin l'écrit au prebuild
+(clé `StaminaEnvironment` de l'Info.plist et meta-data `io.getstamina.environment`) ; sans l'option, le plugin n'écrit
+rien :
+
+```js
+// app.config.js
+export default {
+  plugins: [['stamina-react-native', { trackingDescription: '…', environment: process.env.APP_ENV }]],
+};
+```
+
+Sans Expo, ou pour une valeur par configuration / flavor, pose le réglage à la main. C'est le seul moyen de sortir une piste de test du Play Store
+des chiffres (rien ne la distingue de la production sur l'appareil).
+
+```xml
+<!-- iOS : Info.plist -->
+<key>StaminaEnvironment</key>
+<string>$(STAMINA_ENVIRONMENT)</string>
+```
+
+```
+// iOS : un xcconfig par configuration
+// Debug.xcconfig          STAMINA_ENVIRONMENT = debug
+// Staging.xcconfig        STAMINA_ENVIRONMENT = staging
+// Release.xcconfig        STAMINA_ENVIRONMENT = production
+```
+
+```xml
+<!-- Android : AndroidManifest.xml, dans <application> -->
+<meta-data android:name="io.getstamina.environment" android:value="${staminaEnvironment}" />
+```
+
+```groovy
+// Android : app/build.gradle
+android {
+  buildTypes {
+    debug   { manifestPlaceholders = [staminaEnvironment: "debug"] }
+    release { manifestPlaceholders = [staminaEnvironment: "production"] }
+  }
+  productFlavors {
+    internal { manifestPlaceholders = [staminaEnvironment: "internal"] } // piste de test Play Store
+  }
+}
+```
+
+**3. Détection automatique** (sans rien faire) : iOS `simulator`, `debug` (profil de provisionnement embarqué),
+`testflight` (reçu sandbox), sinon `production` ; Android `simulator` (émulateur), `debug` (build debuggable),
+sinon `production` ; `debug` sous Metro (`__DEV__`).
+
+Règles :
+
+- Valeur : un jeton `^[a-z0-9_-]{1,32}$`. `production`, `testflight`, `debug`, `simulator` sont canoniques ; toute
+  autre valeur (`staging`, `internal`, `qa`…) est permise et compte comme un build de test.
+- Normalisation des niveaux 1 et 2 : espaces retirés, minuscules ; `prod` → `production`, `dev` et `development` → `debug`.
+- Une valeur hors format est ignorée avec un `warn` `[STAMINA]` ; on passe au niveau suivant. Une valeur absente,
+  vide ou non résolue (`$(…)`, `${…}`) est ignorée sans `warn` (cas normal d'un Release qui ne règle rien).
+- Garde-fou : `production` (explicite ou de build) est ignoré (un `warn`) quand la détection dit `debug` ou `simulator`. Un
+  build de développement ne peut pas se déclarer en production (`.env` de prod utilisé en local).
+- La valeur n'est pas persistée. `getDeviceInfo()` montre la valeur résolue (`environment`).
+- Le niveau 2 demande un build natif fait avec cette version du paquet (un build antérieur ignore le réglage).
 
 ## Comportements de fiabilité
 
@@ -141,8 +218,9 @@ if (granted) await Stamina.refreshAttribution();
   (leçon clé).
 - **Extras d'install** : `sdk_version`, `sdk_native`, `app_version`, `app_build`, `att_status` → on voit
   depuis le dashboard quel build tourne avec le module natif.
-- **Environnement du build** : `extras.environment` vaut `production`, `testflight`, `debug` ou `simulator` ; le
-  dashboard ne compte que la production. Les pistes de test du Play Store comptent comme production.
+- **Environnement du build** : envoyé avec l'install (`extras.environment`), chaque lot d'événements et chaque
+  `identify` ; le dashboard ne compte que la production. Les pistes de test du Play Store comptent comme
+  production tant que le réglage de build n'est pas posé : voir [Environnement](#environnement).
 - **IDFA/GAID sans branchement** : le GAID part avec l'install ; l'IDFA (jamais disponible au premier
   lancement, le prompt ATT vient après) est rattaché à l'install au retour au premier plan qui suit le
   consentement, quel que soit le code qui a affiché le prompt. Une fois, puis seulement si l'identifiant
