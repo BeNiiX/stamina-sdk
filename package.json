@@ -10,7 +10,8 @@
     "ios",
     "android",
     "expo-module.config.json",
-    "app.plugin.js"
+    "app.plugin.js",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "build": "tsc",
@@ -27,6 +28,13 @@
   ],
   "license": "MIT",
   "homepage": "https://getstamina.io",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/BeNiiX/stamina-sdk.git"
+  },
+  "bugs": {
+    "url": "https://github.com/BeNiiX/stamina-sdk/issues"
+  },
   "devDependencies": {
     "typescript": "^5.6.0"
   },

@@ -14,7 +14,7 @@ Pod::Spec.new do |s|
   s.homepage       = 'https://getstamina.io'
   s.platforms      = { :ios => '15.1' }
   s.swift_version  = '5.9'
-  s.source         = { git: 'https://github.com/BeNiiX/stamina.git' }
+  s.source         = { git: 'https://github.com/BeNiiX/stamina-sdk.git', tag: "v#{s.version}" }
   s.static_framework = true
 
   s.dependency 'ExpoModulesCore'
